@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from threading import Barrier
 import unittest
 
@@ -11,6 +12,7 @@ from scripts.migrar_mysql import ErroMigracao, SQL, ler_comandos, migrar
 
 DDL_BASE = ler_comandos(SQL / "criacao.sql")[2:]
 DDL_CONTAS = ler_comandos(SQL / "migracoes" / "001_contas.sql")
+DDL_ASSINATURAS = ler_comandos(SQL / "migracoes" / "002_vigencia_assinaturas.sql")
 
 
 def tabelas(conexao):
@@ -51,21 +53,34 @@ class MigracoesMySQL(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             resultados = list(executor.map(lambda _: executar_migracoes(), range(2)))
-        self.assertCountEqual(resultados, [{0: "aplicada", 1: "aplicada"}, {0: "verificada", 1: "verificada"}])
+        self.assertCountEqual(resultados, [
+            {0: "aplicada", 1: "aplicada", 2: "aplicada"},
+            {0: "verificada", 1: "verificada", 2: "verificada"},
+        ])
         self.assertEqual(tabelas(self.conexao), BASE.keys() | CONTAS.keys() | {HISTORICO})
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada"})
+        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada"})
 
     def test_base_existente_preserva_dados_ids_e_clientes_sinteticos(self):
         executar(self.conexao, *DDL_BASE)
         preencher_base(self.conexao)
-        antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in BASE}
+        executar(self.conexao, """
+            UPDATE assinatura SET data_termino = '2026-02-01' WHERE id = 84
+        """, """
+            INSERT INTO assinatura VALUES (85, 72, 27, '2026-02-01', NULL)
+        """)
+        outras_tabelas = BASE.keys() - {"assinatura"}
+        antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in outras_tabelas}
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "aplicada"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "aplicada", 2: "aplicada"})
         self.assertEqual(
-            {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in BASE},
+            {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in outras_tabelas},
             antes,
         )
+        self.assertEqual(consultar(self.conexao, "SELECT * FROM assinatura ORDER BY id"), [
+            (84, 72, 27, datetime(2026, 1, 1), datetime(2026, 2, 1)),
+            (85, 72, 27, datetime(2026, 2, 1), None),
+        ])
         for nome in CONTAS:
             self.assertEqual(consultar(self.conexao, f"SELECT COUNT(*) FROM {nome}"), [(0,)])
 
@@ -80,13 +95,25 @@ class MigracoesMySQL(unittest.TestCase):
         )
         antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in CONTAS}
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "aplicada"})
         self.assertEqual(
             {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in CONTAS},
             antes,
         )
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada"})
+        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada"})
+
+    def test_reconhece_vigencia_precisa_sem_historico(self):
+        executar(self.conexao, *DDL_BASE, *DDL_CONTAS, *DDL_ASSINATURAS)
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "reconhecida"})
+
+    def test_recusa_alteracao_parcial_da_vigencia(self):
+        executar(self.conexao, *DDL_BASE, *DDL_CONTAS, """
+            ALTER TABLE assinatura MODIFY COLUMN data_inicio DATETIME(6) NOT NULL
+        """)
+        with self.assertRaisesRegex(ErroMigracao, "002 parcial"):
+            migrar(self.conexao)
+        self.assertNotIn(HISTORICO, tabelas(self.conexao))
 
     def test_interrompe_com_baseline_parcial(self):
         executar(self.conexao, DDL_BASE[0])
@@ -113,6 +140,12 @@ class MigracoesMySQL(unittest.TestCase):
         migrar(self.conexao)
         executar(self.conexao, f"UPDATE {HISTORICO} SET estado = 'aplicando' WHERE versao = 1")
         with self.assertRaisesRegex(ErroMigracao, "001 interrompida"):
+            migrar(self.conexao)
+
+    def test_interrompe_com_registro_pendente_apos_ddl_002(self):
+        migrar(self.conexao)
+        executar(self.conexao, f"UPDATE {HISTORICO} SET estado = 'aplicando' WHERE versao = 2")
+        with self.assertRaisesRegex(ErroMigracao, "002 interrompida"):
             migrar(self.conexao)
 
     def test_recusa_checksum_divergente_no_historico(self):
@@ -151,3 +184,25 @@ class MigracoesMySQL(unittest.TestCase):
         problemas = verificar("aplicacao")
         self.assertEqual(problemas.pop("sessao sem assinatura vigente"), 1)
         self.assertEqual(set(problemas.values()), {0})
+
+        executar(
+            self.conexao,
+            "INSERT INTO plano VALUES (73, 'SD teste', 10.00, 1, 'SD')",
+            "INSERT INTO assinatura VALUES (85, 73, 28, '2026-01-02 12:13:14', NULL)",
+        )
+        problemas = verificar("aplicacao")
+        self.assertEqual(problemas.pop("qualidade acima do plano"), 1)
+        self.assertEqual(set(problemas.values()), {0})
+
+    def test_consulta_de_clientes_ativos_usa_meia_noite_da_referencia(self):
+        migrar(self.conexao)
+        preencher_base(self.conexao)
+        executar(
+            self.conexao,
+            "INSERT INTO plano VALUES (73, 'Outro plano', 31.00, 3, '4K')",
+            "UPDATE assinatura SET data_termino = '2026-11-19 12:30:00.123456' WHERE id = 84",
+            "INSERT INTO assinatura VALUES (85, 73, 27, '2026-11-19 12:30:00.123456', NULL)",
+        )
+        consulta = next(comando for comando in ler_comandos(SQL / "consultas.sql") if "clientes_ativos" in comando)
+        self.assertEqual([(id_plano, total) for id_plano, _, total, _ in consultar(self.conexao, consulta)],
+                         [(72, 1), (73, 0)])

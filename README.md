@@ -57,7 +57,7 @@ O catálogo contém 500 filmes fictícios. A carga ampliada gera 1.000 clientes 
 - Um filme pode ter vários gêneros. Seu tempo assistido é contabilizado em cada gênero associado.
 - A consulta 5 considera o consumo global dos filmes disponíveis no país selecionado; a consulta 8 considera sessões de clientes vinculados a esse país.
 - Nas consultas de demonstração, último mês significa o mês civil anterior completo e último trimestre significa os três meses civis anteriores completos. Ajuste a data de referência conforme necessário.
-- O esquema garante chaves e restrições locais; regras entre registros, como sobreposição de assinaturas e disponibilidade de filmes, são tratadas pelo gerador e verificadas pelo script de integridade.
+- O esquema garante chaves e restrições locais. A API serializa as alterações de assinatura por cliente. O gerador e o verificador de integridade também tratam períodos de assinatura e disponibilidade de filmes.
 
 ## Aplicação de catálogo em desenvolvimento
 
@@ -114,11 +114,21 @@ O detalhe do filme exibe a média e o total de avaliações. Depois de entrar, v
 
 Essas rotas usam a identidade do token bearer. Cada conta mantém, por filme, até um favorito e uma avaliação atual.
 
-Os próximos marcos de assinaturas e reprodução estão no roteiro da aplicação.
+### Planos demonstrativos
+
+Em **Minha conta → Assinatura**, é possível consultar os planos do catálogo, contratar, trocar, cancelar e conferir o histórico. Os valores em reais são demonstrativos. O catálogo usa a tabela `plano`, preenchida pela carga inicial a partir de `seeds/planos.csv`.
+
+- `GET /api/assinaturas` retorna os planos, a assinatura vigente e o histórico da conta.
+- `PUT /api/assinaturas` recebe `{"id_plano": 1}` para contratar ou trocar e retorna o estado atualizado. Escolher o plano já vigente preserva o histórico.
+- `DELETE /api/assinaturas` encerra a assinatura vigente e retorna o estado atualizado. Sem um plano vigente, mantém os períodos existentes.
+
+Todas as operações de assinatura usam o token bearer para identificar a conta. Alterações entram em vigor imediatamente no relógio UTC do MySQL. Uma troca grava o término anterior e o novo início no mesmo instante, em uma transação. O início é inclusivo, o término é exclusivo e `NULL` representa um período aberto. Um período futuro existente que conflite com a nova contratação resulta em `409`. O próximo marco, reprodução, está no roteiro da aplicação.
 
 ## Contas e migrações
 
 O comando `python -m scripts.migrar_mysql` prepara as tabelas no banco selecionado por `MYSQL_DATABASE`. O banco precisa existir. O executor reconhece um esquema já instalado depois de conferir sua estrutura, registra versões em `migracao_esquema` e pode ser executado novamente. Se encontrar uma versão parcial ou divergente, interrompe a operação e informa o ponto a revisar. A migração de contas preserva clientes e assinaturas existentes. Clientes gerados anteriormente só têm acesso se possuírem uma conta cadastrada.
+
+A migração 002 converte as duas datas de assinatura para `DATETIME(6)`, preserva os IDs e interpreta os valores legados como meia-noite UTC. O DDL acadêmico e a entrada do gerador continuam com datas. A consulta 7 usa a meia-noite UTC da data de referência. O verificador combina a data com a hora inicial da sessão ao conferir vigência e qualidade.
 
 O cadastro funciona antes da escolha de um plano. Para conferir a integridade de uma base que também recebe cadastros, execute `SET @modo_verificacao = 'aplicacao';` na mesma conexão antes de executar `sql/verificacao_carga.sql`. O modo padrão verifica a massa gerada para demonstração.
 

@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import type { Assinaturas, PeriodoAssinatura, Plano } from './api';
 
 const profile = {
   id: 210,
@@ -13,6 +14,11 @@ const password = 'senha-de-teste';
 const bearer = 'sessao-simulada';
 const resetToken = 'recuperacao-simulada-de-uso-unico';
 const fetchMock = vi.fn<typeof fetch>();
+const demoPlans: Plano[] = [
+  { id: 1, nome: 'Básico', valor_mensal: 19.90, quantidade_dispositivos: 1, qualidade_maxima: 'SD' },
+  { id: 2, nome: 'Premium', valor_mensal: 49.90, quantidade_dispositivos: 4, qualidade_maxima: '4K' },
+];
+const emptySubscriptions: Assinaturas = { planos: demoPlans, vigente: null, historico: [] };
 
 type Handler = (path: string, request?: RequestInit) => Response | Promise<Response> | undefined;
 
@@ -28,6 +34,8 @@ function setupFetch(handler: Handler) {
         return Response.json([]);
       case '/api/carrosseis':
         return Response.json([]);
+      case '/api/assinaturas':
+        return Response.json(emptySubscriptions);
       case '/api/filmes':
         return Response.json({ itens: [], total: 0, pagina: 1, por_pagina: 12 });
       default:
@@ -68,6 +76,97 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('assinaturas demonstrativas', () => {
+  it('contrata, troca e cancela, preservando os períodos na conta', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const initialAt = '2026-12-08T18:20:00.123456Z';
+    const changedAt = '2026-12-08T18:21:00.123456Z';
+    const canceledAt = '2026-12-08T18:22:00.123456Z';
+    const initial: PeriodoAssinatura = { id: 101, id_plano: 1, inicio: initialAt, termino: null, situacao: 'vigente' };
+    const premium: PeriodoAssinatura = { id: 102, id_plano: 2, inicio: changedAt, termino: null, situacao: 'vigente' };
+    const finishedInitial: PeriodoAssinatura = { ...initial, situacao: 'encerrada', termino: changedAt };
+    const finishedPremium: PeriodoAssinatura = { ...premium, situacao: 'encerrada', termino: canceledAt };
+    let data = emptySubscriptions;
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path !== '/api/assinaturas') return;
+      expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+      if (request?.method === 'PUT') {
+        const { id_plano } = JSON.parse(String(request.body));
+        data = id_plano === 1
+          ? { ...data, vigente: initial, historico: [initial] }
+          : { ...data, vigente: premium, historico: [premium, finishedInitial] };
+      }
+      if (request?.method === 'DELETE') {
+        data = { ...data, vigente: null, historico: [finishedPremium, finishedInitial] };
+      }
+      return Response.json(data);
+    });
+    render(<App />);
+    click('Minha conta');
+    await screen.findByText('Sem plano vigente.');
+    expect(screen.getByText(/Sem cobrança/)).toBeTruthy();
+    expect(screen.getByText('Nenhuma assinatura no histórico.')).toBeTruthy();
+    const plans = screen.getByRole('list', { name: 'Planos demonstrativos' });
+    expect(within(plans).getAllByRole('listitem').map((item) => item.getAttribute('role'))).toEqual([
+      'listitem', 'listitem',
+    ]);
+
+    click('Contratar Básico');
+    await screen.findByText('Plano atual');
+    click('Trocar para Premium');
+    await screen.findByText('Encerrada');
+    expect(screen.getByRole('heading', { name: 'Assinatura' })).toBe(document.activeElement);
+    const history = screen.getByRole('list', { name: 'Histórico de assinaturas' });
+    expect(within(history).getAllByRole('listitem').map((item) => item.getAttribute('role'))).toEqual([
+      'listitem', 'listitem',
+    ]);
+    expect(history.querySelector(`time[datetime="${changedAt}"]`)).not.toBeNull();
+
+    click('Cancelar assinatura');
+    expect(screen.getByRole('button', { name: 'Manter plano' })).toBe(document.activeElement);
+    click('Manter plano');
+    expect(screen.queryByRole('button', { name: 'Confirmar cancelamento' })).toBeNull();
+    expect(callsTo('assinaturas').map(([, request]) => request?.method)).toEqual(['GET', 'PUT', 'PUT']);
+    click('Cancelar assinatura');
+    click('Confirmar cancelamento');
+    await screen.findByText('Assinatura cancelada.');
+    expect(screen.getByText('Sem plano vigente.')).toBeTruthy();
+    expect(screen.getAllByText('Encerrada')).toHaveLength(2);
+
+    click(/Voltar ao catálogo/);
+    click('Minha conta');
+    await waitFor(() => expect(screen.getAllByText('Encerrada')).toHaveLength(2));
+    expect(callsTo('assinaturas').map(([, request]) => request?.method)).toEqual(['GET', 'PUT', 'PUT', 'DELETE', 'GET']);
+  });
+
+  it('preserva o token em falha de leitura ou escrita e invalida a sessão em 401', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path !== '/api/assinaturas') return;
+      if (request?.method === 'PUT') return new Response(null, { status: 503 });
+      const attempts = callsTo('assinaturas').length;
+      if (attempts === 1) return new Response(null, { status: 503 });
+      if (attempts === 2) return Response.json(emptySubscriptions);
+      return new Response(null, { status: 401 });
+    });
+    render(<App />);
+    click('Minha conta');
+    expect((await screen.findByRole('alert')).textContent).toContain('Não foi possível carregar a assinatura.');
+    expect(sessionStorage.getItem('sessao')).toBe(bearer);
+
+    click('Recarregar assinatura');
+    await screen.findByRole('button', { name: 'Contratar Básico' });
+    click('Contratar Básico');
+    expect((await screen.findByRole('alert')).textContent).toContain('Não foi possível confirmar a alteração.');
+    expect(sessionStorage.getItem('sessao')).toBe(bearer);
+    click('Recarregar assinatura');
+    expect((await screen.findByRole('alert')).textContent).toContain('Sessão inválida ou expirada.');
+    expect(sessionStorage.getItem('sessao')).toBeNull();
+  });
 });
 
 describe('sessão de acesso', () => {

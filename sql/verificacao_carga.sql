@@ -33,8 +33,8 @@ SELECT 'sessao sem assinatura vigente', COUNT(*)
 FROM sessao s
 WHERE NOT EXISTS (
     SELECT 1 FROM assinatura a
-    WHERE a.id_cliente = s.id_cliente AND a.data_inicio <= s.data
-      AND (a.data_termino IS NULL OR s.data < a.data_termino)
+    WHERE a.id_cliente = s.id_cliente AND a.data_inicio <= TIMESTAMP(s.data, s.hora_inicio)
+      AND (a.data_termino IS NULL OR TIMESTAMP(s.data, s.hora_inicio) < a.data_termino)
 )
 
 UNION ALL
@@ -48,7 +48,8 @@ WHERE NOT EXISTS (
 UNION ALL
 SELECT 'qualidade acima do plano', COUNT(*)
 FROM sessao s JOIN assinatura a ON a.id_cliente = s.id_cliente
-    AND a.data_inicio <= s.data AND (a.data_termino IS NULL OR s.data < a.data_termino)
+    AND a.data_inicio <= TIMESTAMP(s.data, s.hora_inicio)
+    AND (a.data_termino IS NULL OR TIMESTAMP(s.data, s.hora_inicio) < a.data_termino)
 JOIN plano p ON p.id = a.id_plano
 WHERE FIELD(s.qualidade_usada, 'SD', 'HD', 'FULL_HD', '4K') >
       FIELD(p.qualidade_maxima, 'SD', 'HD', 'FULL_HD', '4K')

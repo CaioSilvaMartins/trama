@@ -9,6 +9,7 @@ from .accounts import router as accounts_router
 from .config import origens_frontend
 from .database import cursor
 from .preferences import resumo_avaliacoes, router as preferences_router
+from .subscriptions import router as subscriptions_router
 
 app = FastAPI(title="Trama — API", version="0.1.0")
 app.add_middleware(
@@ -20,6 +21,7 @@ app.add_middleware(
 )
 app.include_router(accounts_router)
 app.include_router(preferences_router)
+app.include_router(subscriptions_router)
 
 DISPONIVEL_NO_PAIS = """EXISTS (
     SELECT 1 FROM filme_pais fp WHERE fp.id_filme = f.id AND fp.id_pais = %s
