@@ -2,7 +2,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 
 import mysql.connector
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from mysql.connector import errorcode
 from pydantic import BaseModel, Field, field_validator
@@ -78,6 +78,16 @@ def usuario_atual(auth: HTTPAuthorizationCredentials | None = Depends(bearer)):
     if not usuario:
         raise HTTPException(401, 'Sessão inválida ou expirada.', headers={'WWW-Authenticate': 'Bearer'})
     return usuario
+
+
+def usuario_opcional(
+    request: Request,
+    auth: HTTPAuthorizationCredentials | None = Depends(bearer),
+):
+    autorizacoes = request.headers.getlist("authorization")
+    if not autorizacoes:
+        return None
+    return usuario_atual(auth if len(autorizacoes) == 1 else None)
 
 
 def administrador_atual(usuario=Depends(usuario_atual)):

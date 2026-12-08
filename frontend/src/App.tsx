@@ -6,17 +6,23 @@ import { FavoriteCollection, MovieInteractions } from './Preferences';
 import { useAuthSession } from './useAuthSession';
 
 export function App() {
-  const auth = useAuthSession();
   const [resetToken, setResetToken] = useState(() =>
     new URLSearchParams(window.location.search).get('recuperacao'),
   );
+  const auth = useAuthSession(resetToken === null);
+  const account = auth.state.status === 'authenticated' ? auth.state : null;
+  const token = account?.token;
+  const catalogReady = auth.state.status === 'anonymous' || account !== null;
+  const catalogScope = account ? `${account.token}:${account.account.id_pais}` : 'visitor';
   const [accountOpen, setAccountOpen] = useState(() => resetToken !== null);
-  const [filters, setFilters] = useState(initialFilters);
+  const [catalog, setCatalog] = useState({ scope: catalogScope, filters: initialFilters });
   const [selected, setSelected] = useState<number | null>(null);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [retry, setRetry] = useState(0);
   const accountButton = useRef<HTMLButtonElement>(null);
-  const token = auth.state.status === 'authenticated' ? auth.state.token : undefined;
+  const scopeChanged = catalogReady && catalog.scope !== catalogScope;
+  const filters = scopeChanged ? { ...catalog.filters, pagina: 1 } : catalog.filters;
+  if (scopeChanged) setCatalog({ scope: catalogScope, filters });
 
   const generos = useCatalogRequest<Genero[]>('generos', retry);
   const paises = useCatalogRequest<Pais[]>('paises', retry);
@@ -38,6 +44,7 @@ export function App() {
   }
 
   function closeAccount() {
+    if (auth.state.status === 'unchecked') auth.checkAccount();
     setResetToken(null);
     setAccountOpen(false);
     accountButton.current?.focus();
@@ -53,7 +60,6 @@ export function App() {
   }
 
   function openMovie(id: number) {
-    if (auth.state.status === 'unchecked') auth.checkAccount();
     setSelected(id);
   }
 
@@ -77,27 +83,39 @@ export function App() {
         </button>
       </header>
       <main>
-        {accountOpen || (favoritesOpen && !token && selected === null) ? (
+        {accountOpen || (favoritesOpen && !token) ? (
           <Account auth={auth} countries={countries} onRetryCountries={retryRequest}
             resetToken={resetToken} onDiscardReset={() => setResetToken(null)}
             onClose={() => {
-              if (!token) setFavoritesOpen(false);
+              if (favoritesOpen && !token) {
+                setFavoritesOpen(false);
+                setSelected(null);
+              }
               closeAccount();
             }} onOpenFavorites={openFavorites} />
+        ) : !catalogReady ? (
+          <section className="catalog">
+            {auth.state.status === 'account-unavailable' ? (
+              <p role="alert">Não foi possível carregar sua conta. <button onClick={auth.checkAccount}>Tentar novamente</button></p>
+            ) : <p role="status">Carregando sua conta…</p>}
+          </section>
         ) : selected !== null ? (
-          <MovieDetail key={selected} id={selected} pais={favoritesOpen ? '' : filters.pais} attempt={retry}
+          <MovieDetail key={selected} id={selected} pais={filters.pais} attempt={retry}
+            token={token} onExpire={auth.expireSession}
             fromFavorites={favoritesOpen} onRetry={retryRequest} onClose={closeMovie}
             renderPreferences={(movie) => (
               <MovieInteractions movieId={movie.id} summary={movie.avaliacoes} token={token}
-                checking={auth.state.status === 'checking'} onSignIn={openAccount} onExpire={auth.expireSession} />
+                onSignIn={openAccount} onExpire={auth.expireSession} />
             )} />
         ) : favoritesOpen && token ? (
           <FavoriteCollection token={token} onExpire={auth.expireSession} onSelect={openMovie} onClose={closeFavorites} />
         ) : (
           <Catalog filters={filters} generos={generos.status === 'ready' ? generos.data : []}
             paises={paises.status === 'ready' ? paises.data : []}
-            optionsFailed={generos.status === 'error' || paises.status === 'error'}
-            attempt={retry} onRetry={retryRequest} onChange={setFilters} onSelect={openMovie} />
+            optionsFailed={generos.status === 'error' || (!token && paises.status === 'error')}
+            token={token} onExpire={auth.expireSession}
+            attempt={retry} onRetry={retryRequest}
+            onChange={(next) => setCatalog({ scope: catalogScope, filters: next })} onSelect={openMovie} />
         )}
       </main>
       <footer><span><span aria-hidden="true">◒</span> &nbsp; TRAMA</span></footer>

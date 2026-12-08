@@ -21,11 +21,10 @@ function Rating({ summary }: { summary: RatingSummary }) {
   );
 }
 
-export function MovieInteractions({ movieId, summary, token, checking, onSignIn, onExpire }: {
+export function MovieInteractions({ movieId, summary, token, onSignIn, onExpire }: {
   movieId: number;
   summary: RatingSummary;
   token?: string;
-  checking: boolean;
   onSignIn: () => void;
   onExpire: SessionProps['onExpire'];
 }) {
@@ -38,13 +37,9 @@ export function MovieInteractions({ movieId, summary, token, checking, onSignIn,
       ) : (
         <>
           <Rating summary={summary} />
-          {checking ? (
-            <p role="status">Verificando sua sessão…</p>
-          ) : (
-            <button type="button" className="preference-action" onClick={onSignIn}>
-              Entrar para favoritar ou avaliar
-            </button>
-          )}
+          <button type="button" className="preference-action" onClick={onSignIn}>
+            Entrar para favoritar ou avaliar
+          </button>
         </>
       )}
     </section>

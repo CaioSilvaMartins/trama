@@ -20,12 +20,12 @@ const demoPlans: Plano[] = [
 ];
 const emptySubscriptions: Assinaturas = { planos: demoPlans, vigente: null, historico: [] };
 
-type Handler = (path: string, request?: RequestInit) => Response | Promise<Response> | undefined;
+type Handler = (path: string, request: RequestInit | undefined, url: URL) => Response | Promise<Response> | undefined;
 
 function setupFetch(handler: Handler) {
   fetchMock.mockImplementation(async (input, request) => {
     const url = new URL(String(input), window.location.origin);
-    const response = handler(url.pathname, request);
+    const response = handler(url.pathname, request, url);
     if (response) return response;
     switch (url.pathname) {
       case '/api/paises':
@@ -479,6 +479,214 @@ it('busca no catálogo do país sem exigir seleção de gênero', async () => {
   fill('Buscar por título', 'filme');
   await screen.findByText(/Nenhum filme encontrado/);
   expect(fetchMock.mock.calls.some(([url]) => url === '/api/filmes?pagina=1&busca=filme&pais=1')).toBe(true);
+});
+
+describe('catálogo pelo país da conta', () => {
+  const genre = { id: 7, tipo: 'Aventura' };
+  const visitante = { id: 24, titulo: 'Filme de Portugal', ano_lancamento: 2020, duracao: 100 };
+  const brasil = { ...visitante, id: 52, titulo: 'Filme do Brasil' };
+
+  it('aguarda a confirmação da sessão armazenada e envia bearer nos carrosséis, busca e detalhes', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const account = pendingResponse();
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return account.promise;
+      if (path === '/api/generos') return Response.json([genre]);
+      if (path === '/api/filmes/52/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/carrosseis') {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        return Response.json([{ ...genre, itens: [brasil] }]);
+      }
+      if (path === '/api/filmes') {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        return Response.json({ itens: [brasil], total: 1, pagina: 1, por_pagina: 12 });
+      }
+      if (path === '/api/filmes/52') {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        return Response.json({
+          ...brasil, generos: [genre], avaliacoes: { media: null, quantidade: 0 },
+        });
+      }
+    });
+    render(<App />);
+    expect(screen.getByRole('status').textContent).toBe('Carregando sua conta…');
+    expect(callsTo('carrosseis')).toHaveLength(0);
+    expect(screen.queryByLabelText('País')).toBeNull();
+
+    await act(async () => account.respond(Response.json(profile)));
+    await screen.findByRole('button', { name: /Filme do Brasil/ });
+    expect(screen.queryByLabelText('País')).toBeNull();
+    expect(screen.queryByText('HISTÓRIAS PARA DESCOBRIR')).toBeNull();
+    expect(screen.getByText(/escolha seu próximo filme/)).toBeTruthy();
+    click('Ver todos: Aventura');
+    await screen.findByText('1 resultado');
+    fill('Buscar por título', 'Brasil');
+    fireEvent.click(await screen.findByRole('button', { name: /Filme do Brasil/ }));
+    expect(await screen.findByRole('heading', { name: 'Filme do Brasil' })).toBeTruthy();
+    const paths = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(paths).toEqual(expect.arrayContaining([
+      '/api/carrosseis', '/api/filmes?pagina=1&genero=7', '/api/filmes?pagina=1&busca=Brasil&genero=7',
+      '/api/filmes/52',
+    ]));
+    expect(paths.some((path) => path.includes('pais='))).toBe(false);
+  });
+
+  it('ignora respostas atrasadas da visão anterior ao entrar e sair', async () => {
+    const antigosVisitante = pendingResponse();
+    const antigosConta = pendingResponse();
+    setupFetch((path, request) => {
+      const privado = authHeader(request) === `Bearer ${bearer}`;
+      if (path === '/api/paises') return Response.json([{ id: 2, nome: 'Portugal', codigo: 'PT' }]);
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/login') return Response.json({ token: bearer, tipo: 'bearer', expira_em_segundos: 28800 });
+      if (path === '/api/logout') return new Response(null, { status: 204 });
+      if (path === '/api/carrosseis') {
+        if (privado) return Response.json([{ ...genre, itens: [brasil] }]);
+        return antigosVisitante.promise;
+      }
+      if (path === '/api/filmes') {
+        if (privado) return antigosConta.promise;
+        return Response.json({ itens: [visitante], total: 1, pagina: 1, por_pagina: 12 });
+      }
+    });
+    render(<App />);
+    await screen.findByRole('option', { name: 'Portugal' });
+    fill('País', '2');
+    const carrosselVisitante = fetchMock.mock.calls.find(([url]) => url === '/api/carrosseis?pais=2')?.[1];
+    expect(carrosselVisitante?.signal?.aborted).toBe(false);
+    click('Minha conta');
+    fill('Email', profile.email);
+    fill('Senha', password);
+    click('Entrar');
+    await screen.findByText(profile.email);
+    click(/Voltar ao catálogo/);
+    await screen.findByRole('button', { name: /Filme do Brasil/ });
+    expect(carrosselVisitante?.signal?.aborted).toBe(true);
+    await act(async () => antigosVisitante.respond(Response.json([{ ...genre, itens: [visitante] }])));
+    expect(screen.queryByRole('button', { name: /Filme de Portugal/ })).toBeNull();
+
+    fill('Buscar por título', 'Filme');
+    const buscaConta = fetchMock.mock.calls.find(([url]) => url === '/api/filmes?pagina=1&busca=Filme')?.[1];
+    expect(authHeader(buscaConta)).toBe(`Bearer ${bearer}`);
+    click('Minha conta');
+    fireEvent.click(await screen.findByRole('button', { name: 'Sair da conta' }));
+    await screen.findByText('Sessão encerrada.');
+    click(/Voltar ao catálogo/);
+    await screen.findByRole('button', { name: /Filme de Portugal/ });
+    expect(buscaConta?.signal?.aborted).toBe(true);
+    await act(async () => antigosConta.respond(Response.json({ itens: [brasil], total: 1, pagina: 1, por_pagina: 12 })));
+    expect(screen.queryByRole('button', { name: /Filme do Brasil/ })).toBeNull();
+    expect((screen.getByLabelText('País') as HTMLSelectElement).value).toBe('2');
+    const buscaVisitante = fetchMock.mock.calls.find(([url]) => url === '/api/filmes?pagina=1&busca=Filme&pais=2')?.[1];
+    expect(buscaVisitante).toBeDefined();
+    expect(authHeader(buscaVisitante)).toBeNull();
+  });
+
+  it('retém a sessão após falha transitória e só carrega catálogo público após 401', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    setupFetch((path, request) => {
+      if (path === '/api/conta') {
+        return new Response(null, { status: callsTo('conta').length === 1 ? 503 : 401 });
+      }
+      if (path === '/api/carrosseis') {
+        expect(authHeader(request)).toBeNull();
+        return Response.json([{ ...genre, itens: [visitante] }]);
+      }
+    });
+    render(<App />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Não foi possível carregar sua conta.');
+    expect(sessionStorage.getItem('sessao')).toBe(bearer);
+    expect(callsTo('carrosseis')).toHaveLength(0);
+    click('Tentar novamente');
+    await screen.findByRole('button', { name: /Filme de Portugal/ });
+    expect(sessionStorage.getItem('sessao')).toBeNull();
+    expect(screen.getByLabelText('País')).toBeTruthy();
+  });
+
+  it.each(['sair da conta', 'expirar a sessão'])('consulta primeiro a página 1 ao entrar e %s', async (event) => {
+    const listRequests: Array<{ token: string | null; params: string }> = [];
+    let expired = false;
+    setupFetch((path, request, url) => {
+      if (path === '/api/paises') return Response.json([{ id: 2, nome: 'Portugal', codigo: 'PT' }]);
+      if (path === '/api/generos') return Response.json([genre]);
+      if (path === '/api/login') return Response.json({ token: bearer, tipo: 'bearer', expira_em_segundos: 28800 });
+      if (path === '/api/conta') return expired ? new Response(null, { status: 401 }) : Response.json(profile);
+      if (path === '/api/logout') return new Response(null, { status: 204 });
+      if (path === '/api/filmes') {
+        const token = authHeader(request);
+        const page = Number(url.searchParams.get('pagina'));
+        listRequests.push({ token, params: url.searchParams.toString() });
+        return Response.json({
+          itens: token ? (page <= 2 ? [brasil] : []) : [visitante],
+          total: token ? 13 : 37,
+          pagina: page,
+          por_pagina: 12,
+        });
+      }
+    });
+    render(<App />);
+    await screen.findByRole('option', { name: 'Portugal' });
+    fill('País', '2');
+    fill('Buscar por título', 'Filme');
+    fill('Gênero', '7');
+    for (let page = 1; page < 4; page++) {
+      await screen.findByText(`Página ${page} de 4`);
+      click(/Próxima/);
+    }
+    await screen.findByText('Página 4 de 4');
+    click('Minha conta');
+    fill('Email', profile.email);
+    fill('Senha', password);
+    click('Entrar');
+    await screen.findByText(profile.email);
+    click(/Voltar ao catálogo/);
+
+    await screen.findByText('Página 1 de 2');
+    expect(listRequests.filter((request) => request.token)).toEqual([
+      { token: `Bearer ${bearer}`, params: 'pagina=1&busca=Filme&genero=7' },
+    ]);
+    click(/Próxima/);
+    await screen.findByText('Página 2 de 2');
+    const firstAfterExit = listRequests.length;
+    expired = event === 'expirar a sessão';
+    click('Minha conta');
+    if (expired) {
+      await screen.findByText('Sessão inválida ou expirada. Entre novamente.');
+    } else {
+      fireEvent.click(await screen.findByRole('button', { name: 'Sair da conta' }));
+      await screen.findByText('Sessão encerrada.');
+    }
+    click(/Voltar ao catálogo/);
+
+    await screen.findByText('Página 1 de 4');
+    expect(listRequests.slice(firstAfterExit)).toEqual([
+      { token: null, params: 'pagina=1&busca=Filme&genero=7&pais=2' },
+    ]);
+    expect((screen.getByLabelText('País') as HTMLSelectElement).value).toBe('2');
+  });
+
+  it('preserva o item da coleção quando seu detalhe está indisponível no país da conta', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/favoritos') {
+        return Response.json({ itens: [{ ...visitante, favoritado_em: '2026-12-04' }], total: 1, por_pagina: 12 });
+      }
+      if (path === '/api/filmes/24') {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        return new Response(null, { status: 404 });
+      }
+    });
+    render(<App />);
+    click('Minha conta');
+    fireEvent.click(await screen.findByRole('button', { name: 'Meus favoritos' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Filme de Portugal/ }));
+    await screen.findByText('Filme indisponível nesta seleção.');
+    expect(screen.queryByRole('heading', { name: 'Filme de Portugal' })).toBeNull();
+    expect(callsTo('filmes/24/preferencias')).toHaveLength(0);
+    click(/Voltar aos favoritos/);
+    expect(await screen.findByRole('button', { name: /Filme de Portugal/ })).toBeTruthy();
+  });
 });
 
 describe('favoritos e avaliações', () => {

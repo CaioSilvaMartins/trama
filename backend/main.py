@@ -1,11 +1,12 @@
 """API de leitura do catálogo existente. Configure MYSQL_* no ambiente."""
 import mysql.connector
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .accounts import router as accounts_router
+from .accounts import usuario_opcional
 from .config import origens_frontend
 from .database import cursor
 from .preferences import resumo_avaliacoes, router as preferences_router
@@ -53,8 +54,21 @@ def paises():
         cur.execute("SELECT id, codigo, nome FROM pais ORDER BY nome, id")
         return cur.fetchall()
 
+
+def pais_catalogo(
+    response: Response,
+    pais: int | None = Query(default=None, gt=0),
+    usuario=Depends(usuario_opcional),
+) -> int | None:
+    response.headers["Vary"] = "Authorization"
+    if usuario is None:
+        return pais
+    response.headers["Cache-Control"] = "private, no-store"
+    return usuario["id_pais"]
+
+
 @app.get("/api/carrosseis")
-def carrosseis(pais: int | None = Query(default=None, gt=0)):
+def carrosseis(pais: int | None = Depends(pais_catalogo)):
     filtro_pais = f"WHERE {DISPONIVEL_NO_PAIS}" if pais is not None else ""
     parametros = (pais, FILMES_POR_CARROSSEL) if pais is not None else (FILMES_POR_CARROSSEL,)
     with cursor() as cur:
@@ -85,7 +99,7 @@ def carrosseis(pais: int | None = Query(default=None, gt=0)):
     return list(faixas.values())
 
 @app.get("/api/filmes")
-def filmes(busca: str = Query(default="", max_length=100), genero: int | None = Query(default=None, gt=0), pais: int | None = Query(default=None, gt=0), pagina: int = Query(default=1, ge=1, le=100000), por_pagina: int = Query(default=12, ge=1, le=50)):
+def filmes(busca: str = Query(default="", max_length=100), genero: int | None = Query(default=None, gt=0), pais: int | None = Depends(pais_catalogo), pagina: int = Query(default=1, ge=1, le=100000), por_pagina: int = Query(default=12, ge=1, le=50)):
     conditions = []
     params = []
     if busca.strip():
@@ -107,7 +121,7 @@ def filmes(busca: str = Query(default="", max_length=100), genero: int | None = 
     return {"itens": items, "total": total, "pagina": pagina, "por_pagina": por_pagina}
 
 @app.get("/api/filmes/{filme_id}")
-def filme(filme_id: int, pais: int | None = Query(default=None, gt=0)):
+def filme(filme_id: int, response: Response, pais: int | None = Depends(pais_catalogo)):
     with cursor() as cur:
         sql = "SELECT f.* FROM filme f WHERE f.id=%s"
         params = [filme_id]
@@ -117,7 +131,10 @@ def filme(filme_id: int, pais: int | None = Query(default=None, gt=0)):
         cur.execute(sql, tuple(params))
         item = cur.fetchone()
         if not item:
-            raise HTTPException(status_code=404, detail="Filme não encontrado nesta seleção.")
+            raise HTTPException(
+                status_code=404, detail="Filme não encontrado nesta seleção.",
+                headers=dict(response.headers),
+            )
         cur.execute("SELECT g.id, g.tipo FROM genero g JOIN filme_genero fg ON fg.id_genero=g.id WHERE fg.id_filme=%s ORDER BY g.tipo", (filme_id,))
         item["generos"] = cur.fetchall()
         item["avaliacoes"] = resumo_avaliacoes(cur, filme_id)
