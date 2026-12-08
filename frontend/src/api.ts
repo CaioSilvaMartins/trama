@@ -76,6 +76,35 @@ export const preferencesApi = {
     }),
 };
 
+export type Plano = {
+  id: number;
+  nome: string;
+  valor_mensal: number;
+  quantidade_dispositivos: number;
+  qualidade_maxima: 'SD' | 'HD' | 'FULL_HD' | '4K';
+};
+
+export type PeriodoAssinatura = {
+  id: number;
+  id_plano: number;
+  inicio: string;
+  termino: string | null;
+  situacao: 'vigente' | 'encerrada' | 'programada';
+};
+
+export type Assinaturas = {
+  planos: Plano[];
+  vigente: PeriodoAssinatura | null;
+  historico: PeriodoAssinatura[];
+};
+
+export const subscriptionsApi = {
+  list: (token: string, signal: AbortSignal) => getJson<Assinaturas>('assinaturas', { token, signal }),
+  select: (token: string, id: number) =>
+    getJson<Assinaturas>('assinaturas', { method: 'PUT', body: { id_plano: id }, token }),
+  cancel: (token: string) => getJson<Assinaturas>('assinaturas', { method: 'DELETE', token }),
+};
+
 export const accountApi = {
   login: (body: Credenciais) => getJson<Sessao>('login', { method: 'POST', body }),
   cadastro: (body: Cadastro) => getJson<Mensagem>('cadastro', { method: 'POST', body }),

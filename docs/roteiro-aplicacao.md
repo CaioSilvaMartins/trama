@@ -192,6 +192,8 @@ Encerrar o período anterior e criar uma nova assinatura em transação, preserv
 
 Impedir sobreposição e inconsistências em solicitações concorrentes. Apresentar plano atual, situação e histórico na interface.
 
+A contratação, a troca e o cancelamento têm efeito imediato no relógio UTC do MySQL. A API adquire uma trava por cliente antes de ler a vigência e registrar alterações. O período usa início inclusivo e término exclusivo. A troca usa um único instante para as duas operações. A migração 002 preserva os IDs, converte as datas legadas para meia-noite UTC e permite operações com precisão de microssegundos. Os planos vêm da carga existente e têm valores demonstrativos.
+
 **Critério de conclusão:** Trocas e cancelamentos respeitam a vigência e preservam registros anteriores, inclusive diante de solicitações simultâneas.
 
 ### Etapa 6 Reprodução e progresso
@@ -267,4 +269,4 @@ O coordenador publica no GitHub cada mudança coerente após revisar o diff e ex
 
 ## Próxima ação
 
-Avançar para planos e histórico de assinaturas. Definir a vigência de contratação, troca e cancelamento e testar operações concorrentes que preservem os períodos anteriores. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.
+Após a etapa 5, avançar para reprodução e progresso. Definir o armazenamento da mídia, autorizar reprodução conforme a assinatura vigente e a disponibilidade por país, e integrar o player com registro de sessões e retomada. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.

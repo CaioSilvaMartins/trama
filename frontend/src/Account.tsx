@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { accountApi, HttpError, type Pais } from './api';
+import { Subscriptions } from './Subscriptions';
 import type { AuthSession } from './useAuthSession';
 
 type FormMode = 'login' | 'cadastro' | 'recuperacao' | 'redefinir';
@@ -217,6 +218,9 @@ export function Account({ auth, countries, onRetryCountries, resetToken, onDisca
       ) : null}
 
       {mode === 'conta' ? <AccountDetails auth={auth} onOpenFavorites={onOpenFavorites} /> : null}
+      {mode === 'conta' && state.status === 'authenticated' ? (
+        <Subscriptions key={state.token} token={state.token} onExpire={auth.expireSession} />
+      ) : null}
       {resetUnavailable ? <p role="alert">{invalidLink}</p> : null}
       {mode !== 'conta' && !resetUnavailable ? (
         <form className="account-form" key={mode} onSubmit={submit} ref={form}>
