@@ -71,7 +71,7 @@ export function App() {
   return (
     <>
       <header>
-        <a className="brand" href="/" aria-label="Entre Cenas, início"><span>◒</span> ENTRE CENAS</a>
+        <a className="brand" href="/" aria-label="Trama, início"><span aria-hidden="true">◒</span> TRAMA</a>
         <button type="button" className="header-account" ref={accountButton} onClick={openAccount}>
           Minha conta <span aria-hidden="true">↗</span>
         </button>
@@ -100,7 +100,7 @@ export function App() {
             attempt={retry} onRetry={retryRequest} onChange={setFilters} onSelect={openMovie} />
         )}
       </main>
-      <footer><span>◒ &nbsp; ENTRE CENAS</span></footer>
+      <footer><span><span aria-hidden="true">◒</span> &nbsp; TRAMA</span></footer>
     </>
   );
 }

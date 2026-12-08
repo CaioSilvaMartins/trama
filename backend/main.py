@@ -10,7 +10,7 @@ from .config import origens_frontend
 from .database import cursor
 from .preferences import resumo_avaliacoes, router as preferences_router
 
-app = FastAPI(title="Catálogo de streaming", version="0.1.0")
+app = FastAPI(title="Trama — API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=origens_frontend(),

@@ -1,4 +1,4 @@
-# Sistema de streaming
+# Trama
 
 Projeto de banco de dados para uma plataforma de streaming de filmes. O repositório contém a modelagem, a criação do banco MySQL, um gerador de dados fictícios e consultas para explorar catálogo, assinaturas e consumo.
 
