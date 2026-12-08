@@ -161,9 +161,8 @@ export function Catalog({
     <>
       <section className="hero">
         <div>
-          <p className="eyebrow">HISTÓRIAS PARA DESCOBRIR</p>
           <h1>Uma boa história<br /><em>encontra você.</em></h1>
-          <p>Explore nosso catálogo, encontre novas perspectivas e escolha sua próxima história.</p>
+          <p>Explore nosso catálogo, encontre novas perspectivas e escolha seu próximo filme.</p>
           <a className="hero-link" href="#catalogo">Explorar o catálogo <span aria-hidden="true">↘</span></a>
         </div>
         <div className="hero-art" aria-hidden="true">
