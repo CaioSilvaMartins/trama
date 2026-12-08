@@ -1,6 +1,6 @@
-"""Estruturas esperadas para a criação original e a migração 001."""
+"""Estruturas esperadas para a criação original e as migrações."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True)
@@ -146,6 +146,17 @@ CONTAS = {
         primaria=("token_hash",),
         referencias={"id_cliente": "conta_acesso"},
         cascade=True,
+    ),
+}
+
+ASSINATURAS = {
+    "assinatura": replace(
+        BASE["assinatura"],
+        colunas={
+            **BASE["assinatura"].colunas,
+            "data_inicio": Coluna("datetime(6)"),
+            "data_termino": Coluna("datetime(6)", nula=True),
+        },
     ),
 }
 

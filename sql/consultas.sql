@@ -95,7 +95,7 @@ WHERE c.email = 'clienteY@exemplo.com'
 GROUP BY g.id, g.tipo
 ORDER BY horas_assistidas DESC, g.tipo;
 
--- 7. Clientes com assinatura vigente na data de referência, por plano.
+-- 7. Clientes com assinatura vigente à meia-noite UTC da data de referência, por plano.
 -- O limite é fixo por plano; sem clientes ativos, a média é NULL.
 SELECT
 	p.id,

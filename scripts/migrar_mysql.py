@@ -11,7 +11,7 @@ import re
 
 import mysql.connector
 
-from .esquema_mysql import BASE, CONTAS, COLUNAS_HISTORICO, CRIAR_HISTORICO, HISTORICO
+from .esquema_mysql import ASSINATURAS, BASE, CONTAS, COLUNAS_HISTORICO, CRIAR_HISTORICO, HISTORICO
 
 
 class ErroMigracao(RuntimeError):
@@ -22,6 +22,7 @@ SQL = Path(__file__).resolve().parents[1] / "sql"
 VERSOES = (
     (0, SQL / "criacao.sql", BASE),
     (1, SQL / "migracoes" / "001_contas.sql", CONTAS),
+    (2, SQL / "migracoes" / "002_vigencia_assinaturas.sql", ASSINATURAS),
 )
 
 
@@ -49,7 +50,8 @@ def _migracoes():
             comandos = comandos[2:]
         nomes = []
         for comando in comandos:
-            inicio = re.match(r"CREATE TABLE ([a-z_]+)\s*\(", comando)
+            padrao = r"ALTER TABLE ([a-z_]+)\s+MODIFY COLUMN " if tabelas is ASSINATURAS else r"CREATE TABLE ([a-z_]+)\s*\("
+            inicio = re.match(padrao, comando)
             if not inicio:
                 raise ErroMigracao(f"Comando inesperado na migração {versao:03d}.")
             nomes.append(inicio.group(1))
@@ -205,8 +207,20 @@ def _examinar(cursor, collation, migracoes):
     inventario = _inventario(cursor)
     conhecidas = {HISTORICO}
     presentes = set()
+    colunas_precisas, = _consultar(cursor, """
+        SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'assinatura'
+          AND COLUMN_NAME IN ('data_inicio', 'data_termino') AND COLUMN_TYPE = 'datetime(6)'
+    """)
+    quantidade_precisa, = colunas_precisas
+    _exigir(quantidade_precisa != 1, "Versão 002 parcial. Apenas uma coluna da vigência tem precisão de microssegundos.")
     for migracao in migracoes:
         conhecidas.update(migracao.tabelas)
+        if migracao.tabelas is ASSINATURAS:
+            if quantidade_precisa == 2:
+                _exigir(len(presentes) == migracao.versao, "Falta a versão anterior à 002.")
+                presentes.add(migracao.versao)
+            continue
         encontradas = inventario.keys() & migracao.tabelas.keys()
         if encontradas:
             faltam = migracao.tabelas.keys() - encontradas
@@ -218,7 +232,10 @@ def _examinar(cursor, collation, migracoes):
                 len(presentes) == migracao.versao,
                 f"Falta a versão anterior à {migracao.versao:03d}.",
             )
-            _validar_tabelas(cursor, inventario, collation, migracao.tabelas)
+            tabelas = migracao.tabelas
+            if tabelas is BASE and quantidade_precisa == 2:
+                tabelas = {**BASE, **ASSINATURAS}
+            _validar_tabelas(cursor, inventario, collation, tabelas)
             presentes.add(migracao.versao)
     extras = inventario.keys() - conhecidas
     _exigir(not extras, f"Tabelas ou visões inesperadas: {', '.join(sorted(extras))}.")
@@ -242,7 +259,7 @@ def _examinar(cursor, collation, migracoes):
                 estado == "aplicada",
                 f"Migração {versao:03d} interrompida. Revise o estado do DDL antes de intervir no histórico.",
             )
-            _exigir(versao in presentes, f"Faltam as tabelas da versão registrada {versao:03d}.")
+            _exigir(versao in presentes, f"Falta a estrutura da versão registrada {versao:03d}.")
             registradas.add(versao)
     for migracao in migracoes:
         if migracao.versao in presentes - registradas:
