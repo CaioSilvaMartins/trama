@@ -13,13 +13,13 @@ type AuthState =
   | { status: 'unchecked' | 'checking' | 'signing-out'; token: string }
   | VerifiedSession;
 
-function initialSession(): AuthState {
+function initialSession(verifyOnLoad: boolean): AuthState {
   const token = sessionStorage.getItem(SESSION_KEY);
-  return token ? { status: 'unchecked', token } : { status: 'anonymous' };
+  return token ? { status: verifyOnLoad ? 'checking' : 'unchecked', token } : { status: 'anonymous' };
 }
 
-export function useAuthSession() {
-  const [state, setState] = useState<AuthState>(initialSession);
+export function useAuthSession(verifyOnLoad: boolean) {
+  const [state, setState] = useState<AuthState>(() => initialSession(verifyOnLoad));
 
   useEffect(() => {
     if (state.status !== 'checking') return;

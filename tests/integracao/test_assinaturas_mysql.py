@@ -53,6 +53,20 @@ class AssinaturasMySQL(unittest.TestCase):
     def _escolher(self, http, conta, plano):
         return self._estado(http.put(ROTA, headers=conta, json={"id_plano": plano}))
 
+    def test_acentua_nomes_legados_na_resposta_sem_alterar_registros(self):
+        executar(self.conexao,
+                 "UPDATE plano SET nome = 'Basico' WHERE id = 1",
+                 "INSERT INTO plano VALUES (3, 'Padrao', 29.90, 2, 'HD'), (4, 'basico empresa', 30.00, 2, 'HD')")
+        with self.test_client(self.app) as http:
+            conta = self._conta(http)
+            estado = self._escolher(http, conta, 1)
+            self.assertEqual(estado["vigente"]["id_plano"], 1)
+            self.assertEqual({plano["id"]: plano["nome"] for plano in estado["planos"]}, {
+                1: "Básico", 2: "Premium", 3: "Padrão", 4: "basico empresa",
+            })
+        self.assertEqual(consultar(self.conexao, "SELECT id, nome FROM plano ORDER BY id"),
+                         [(1, "Basico"), (2, "Premium"), (3, "Padrao"), (4, "basico empresa")])
+
     def test_ciclo_com_isolamento_validacao_e_repeticao(self):
         with self.test_client(self.app) as http:
             self.assertEqual(http.get(ROTA).status_code, 401)

@@ -12,7 +12,7 @@ O objetivo é desenvolver uma aplicação de streaming para portfólio, com inte
 
 O repositório contém os modelos, a criação de 11 tabelas MySQL, o gerador, sementes, consultas SQL e verificações de integridade. País é a unidade geográfica do cadastro e do catálogo.
 
-O catálogo usa FastAPI e React e começa com carrosséis por gênero. O filtro por país vale nas faixas, na busca paginada e nos detalhes. A seleção por país, o limite por faixa e a disponibilidade foram conferidos com MySQL. No Chrome com largura de 390 px, foram verificados rolagem das faixas, foco do cartão, filtro, detalhes, “Ver todos” e busca.
+O catálogo usa FastAPI e React e começa com carrosséis por gênero. Visitantes podem filtrar por país. Depois de entrar, faixas, busca paginada e detalhes usam o país cadastrado na conta. A seleção por país, o limite por faixa e a disponibilidade foram conferidos com MySQL. Na primeira versão do catálogo, o Chrome com largura de 390 px foi usado para verificar rolagem das faixas, foco do cartão, filtro, detalhes, “Ver todos” e busca.
 
 Cadastro, login, logout e recuperação foram integrados no código. A API passou pelos testes com MySQL 8.0.46 descartável, inclusive de concorrência. A interface passou pelos testes com API simulada. No Chrome, o catálogo carregou e foi possível cadastrar, entrar, consultar a conta e sair com a API ligada ao MySQL de teste. A aplicação da migração no banco principal e a entrega por SMTP real permanecem pendentes.
 

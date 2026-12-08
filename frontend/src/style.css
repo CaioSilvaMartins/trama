@@ -45,6 +45,10 @@
 .account [role=alert] { color: #ffb9a4; }
 .account [aria-invalid=true] { border-color: #ffb9a4; }
 
+@media (width > 750px) {
+  .filters-account { grid-template-columns: 2fr 1fr; }
+}
+
 .subscriptions {
   margin-top: 36px;
   padding-top: 24px;

@@ -25,7 +25,12 @@ export type Filme = FilmeResumo & {
   avaliacoes: RatingSummary;
 };
 
-export function useCatalogRequest<T>(path: string, attempt: number, token?: string): RequestState<T> {
+type CatalogAccess = {
+  token?: string;
+  onExpire?: (token: string) => void;
+};
+
+export function useCatalogRequest<T>(path: string, attempt: number, token?: string, onExpire?: CatalogAccess['onExpire']): RequestState<T> {
   const key = path + '#' + attempt;
   const [response, setResponse] = useState<{ key: string; token?: string; state: RequestState<T> }>();
   useEffect(() => {
@@ -36,13 +41,15 @@ export function useCatalogRequest<T>(path: string, attempt: number, token?: stri
         if (!signal.aborted) setResponse({ key, token, state: { status: 'ready', data } });
       },
       (error: unknown) => {
-        if (!signal.aborted) setResponse({
+        if (signal.aborted) return;
+        if (token && error instanceof HttpError && error.status === 401) onExpire?.(token);
+        setResponse({
           key, token, state: { status: 'error', httpStatus: error instanceof HttpError ? error.status : undefined },
         });
       },
     );
     return () => controller.abort();
-  }, [key, path, token]);
+  }, [key, path, token, onExpire]);
   return response?.key === key && response.token === token ? response.state : { status: 'loading' };
 }
 
@@ -127,7 +134,7 @@ function Carousel({
 type Filters = { busca: string; genero: string; pais: string; pagina: number };
 export const initialFilters: Filters = { busca: '', genero: '', pais: '', pagina: 1 };
 
-type CatalogProps = {
+type CatalogProps = CatalogAccess & {
   filters: Filters;
   generos: Genero[];
   paises: Pais[];
@@ -139,7 +146,7 @@ type CatalogProps = {
 };
 
 export function Catalog({
-  filters, generos, paises, optionsFailed, attempt, onRetry, onChange, onSelect,
+  filters, generos, paises, optionsFailed, attempt, token, onExpire, onRetry, onChange, onSelect,
 }: CatalogProps) {
   const { busca, genero, pais, pagina } = filters;
   const term = busca.trim();
@@ -148,7 +155,7 @@ export function Catalog({
   if (listing) params.set('pagina', String(pagina));
   if (term) params.set('busca', term);
   if (genero) params.set('genero', genero);
-  if (pais) params.set('pais', pais);
+  if (pais && !token) params.set('pais', pais);
   const query = params.size ? '?' + params : '';
   const catalogTitle = useRef<HTMLHeadingElement>(null);
 
@@ -161,9 +168,8 @@ export function Catalog({
     <>
       <section className="hero">
         <div>
-          <p className="eyebrow">HISTÓRIAS PARA DESCOBRIR</p>
           <h1>Uma boa história<br /><em>encontra você.</em></h1>
-          <p>Explore nosso catálogo, encontre novas perspectivas e escolha sua próxima história.</p>
+          <p>Explore nosso catálogo, encontre novas perspectivas e escolha seu próximo filme.</p>
           <a className="hero-link" href="#catalogo">Explorar o catálogo <span aria-hidden="true">↘</span></a>
         </div>
         <div className="hero-art" aria-hidden="true">
@@ -176,7 +182,7 @@ export function Catalog({
         <h2 id="catalog-title" ref={catalogTitle} tabIndex={-1}>
           {listing ? 'Resultados do catálogo' : 'Explore por gênero'}<span>.</span>
         </h2>
-        <div className="filters">
+        <div className={token ? 'filters filters-account' : 'filters'}>
           <label>Buscar por título
             <input type="search" maxLength={100} value={busca} placeholder="Qual história você procura?"
               onChange={(event) => onChange({ ...filters, busca: event.target.value, pagina: 1 })} />
@@ -188,13 +194,15 @@ export function Catalog({
               {generos.map((item) => <option key={item.id} value={item.id}>{item.tipo}</option>)}
             </select>
           </label>
-          <label>País
-            <select value={pais}
-              onChange={(event) => onChange({ ...filters, pais: event.target.value, pagina: 1 })}>
-              <option value="">Todos os países</option>
-              {paises.map((item) => <option key={item.id} value={item.id}>{item.nome}</option>)}
-            </select>
-          </label>
+          {token ? null : (
+            <label>País
+              <select value={pais}
+                onChange={(event) => onChange({ ...filters, pais: event.target.value, pagina: 1 })}>
+                <option value="">Todos os países</option>
+                {paises.map((item) => <option key={item.id} value={item.id}>{item.nome}</option>)}
+              </select>
+            </label>
+          )}
         </div>
         {optionsFailed ? (
           <p role="alert">Não foi possível carregar os filtros. <button onClick={onRetry}>Tentar novamente</button></p>
@@ -205,11 +213,11 @@ export function Catalog({
               onChange({ ...initialFilters, pais });
               catalogTitle.current?.focus();
             }}>← Voltar aos gêneros</button>
-            <MovieList path={'filmes' + query} attempt={attempt} page={pagina}
+            <MovieList path={'filmes' + query} attempt={attempt} page={pagina} token={token} onExpire={onExpire}
               onPage={(next) => onChange({ ...filters, pagina: next })} onSelect={onSelect} onRetry={onRetry} />
           </>
         ) : (
-          <GenreRows key={pais} path={'carrosseis' + query} attempt={attempt}
+          <GenreRows key={token ? 'conta' : pais} path={'carrosseis' + query} attempt={attempt} token={token} onExpire={onExpire}
             onSelect={onSelect} onGenre={changeGenre} onRetry={onRetry} />
         )}
       </section>
@@ -221,26 +229,26 @@ function LoadingError({ onRetry }: { onRetry: () => void }) {
   return <p role="alert" className="state">Não foi possível carregar o catálogo. <button onClick={onRetry}>Tentar novamente</button></p>;
 }
 
-type ResultsProps = {
+type ResultsProps = CatalogAccess & {
   path: string;
   attempt: number;
   onSelect: (id: number) => void;
   onRetry: () => void;
 };
 
-function GenreRows({ path, attempt, onSelect, onGenre, onRetry }: ResultsProps & { onGenre: (genre: string) => void }) {
-  const response = useCatalogRequest<Faixa[]>(path, attempt);
+function GenreRows({ path, attempt, token, onExpire, onSelect, onGenre, onRetry }: ResultsProps & { onGenre: (genre: string) => void }) {
+  const response = useCatalogRequest<Faixa[]>(path, attempt, token, onExpire);
   if (response.status === 'loading') return <p role="status" className="state">Carregando catálogo...</p>;
   if (response.status === 'error') return <LoadingError onRetry={onRetry} />;
   if (!response.data.length) return <p className="state">Nenhum filme disponível nesta seleção.</p>;
   return response.data.map((row) => <Carousel key={row.id} row={row} onSelect={onSelect} onGenre={onGenre} />);
 }
 
-function MovieList({ path, attempt, page, onPage, onSelect, onRetry }: ResultsProps & {
+function MovieList({ path, attempt, token, onExpire, page, onPage, onSelect, onRetry }: ResultsProps & {
   page: number;
   onPage: (page: number) => void;
 }) {
-  const response = useCatalogRequest<Pagina>(path, attempt);
+  const response = useCatalogRequest<Pagina>(path, attempt, token, onExpire);
   if (response.status === 'loading') return <p role="status" className="state">Carregando catálogo...</p>;
   if (response.status === 'error') return <LoadingError onRetry={onRetry} />;
 
@@ -265,7 +273,7 @@ function MovieList({ path, attempt, page, onPage, onSelect, onRetry }: ResultsPr
   );
 }
 
-export function MovieDetail({ id, pais, attempt, fromFavorites, onRetry, onClose, renderPreferences }: {
+export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites, onRetry, onClose, renderPreferences }: CatalogAccess & {
   id: number;
   pais: string;
   attempt: number;
@@ -274,8 +282,8 @@ export function MovieDetail({ id, pais, attempt, fromFavorites, onRetry, onClose
   onClose: () => void;
   renderPreferences: (movie: Filme) => ReactNode;
 }) {
-  const path = 'filmes/' + id + (pais ? '?' + new URLSearchParams({ pais }) : '');
-  const response = useCatalogRequest<Filme>(path, attempt);
+  const path = 'filmes/' + id + (pais && !token ? '?' + new URLSearchParams({ pais }) : '');
+  const response = useCatalogRequest<Filme>(path, attempt, token, onExpire);
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => { back.current?.focus(); }, []);
 
@@ -285,7 +293,9 @@ export function MovieDetail({ id, pais, attempt, fromFavorites, onRetry, onClose
         {fromFavorites ? '← Voltar aos favoritos' : '← Voltar ao catálogo'}
       </button>
       {response.status === 'loading' ? <p role="status">Carregando filme...</p> : null}
-      {response.status === 'error' ? (
+      {response.status === 'error' && response.httpStatus === 404 ? (
+        <p role="status">Filme indisponível nesta seleção.</p>
+      ) : response.status === 'error' ? (
         <div role="alert">Não foi possível carregar o filme. <button onClick={onRetry}>Tentar novamente</button></div>
       ) : null}
       {response.status === 'ready' ? (

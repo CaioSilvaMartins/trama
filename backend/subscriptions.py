@@ -9,6 +9,7 @@ from .accounts import usuario_atual
 from .database import cursor
 
 router = APIRouter(prefix="/api/assinaturas", tags=["assinaturas"])
+NOMES_LEGADOS = {"Basico": "Básico", "Padrao": "Padrão"}
 
 
 class EscolhaPlano(BaseModel):
@@ -49,6 +50,8 @@ def _resposta(cur, periodos):
         ORDER BY valor_mensal, id
     """)
     planos = cur.fetchall()
+    for plano in planos:
+        plano["nome"] = NOMES_LEGADOS.get(plano["nome"], plano["nome"])
     for periodo in periodos:
         periodo["inicio"] = periodo["inicio"].replace(tzinfo=UTC)
         if periodo["termino"] is not None:

@@ -61,7 +61,7 @@ O catálogo contém 500 filmes fictícios. A carga ampliada gera 1.000 clientes 
 
 ## Aplicação de catálogo em desenvolvimento
 
-O catálogo usa FastAPI em `backend/` e React, TypeScript e Vite em `frontend/`. A página inicial exibe carrosséis por gênero com os títulos disponíveis no país selecionado. A busca e a opção “Ver todos” abrem a lista paginada, com filtros por título, gênero e país. Os detalhes também respeitam a seleção de país. Os cartões usam ilustrações geradas pela interface.
+O catálogo usa FastAPI em `backend/` e React, TypeScript e Vite em `frontend/`. A página inicial exibe carrosséis por gênero. A busca e a opção “Ver todos” abrem a lista paginada. Visitantes podem filtrar por país. Depois de entrar, os carrosséis, a busca, as listagens e os detalhes passam a usar o país cadastrado na conta, e o filtro de país deixa de aparecer. Os cartões usam ilustrações geradas pela interface.
 
 ### Preparação e execução local
 
@@ -103,6 +103,8 @@ Os endpoints abaixo já usam país: `pais(id, codigo, nome)`, `cliente.id_pais` 
 - `GET /api/filmes/{id}?pais=1`: detalhes e gêneros; retorna 404 se o filme não existir ou não estiver disponível no país selecionado.
 - Parâmetros fora dos limites retornam 422; indisponibilidade do banco retorna 503 sem expor credenciais.
 
+Para carrosséis, listagens e detalhes, a API usa o país cadastrado quando o token bearer é válido, mesmo que a requisição informe outro país. Um cabeçalho de autorização inválido resulta em 401.
+
 ### Favoritos e avaliações
 
 O detalhe do filme exibe a média e o total de avaliações. Depois de entrar, você pode salvar ou remover um favorito, dar uma nota inteira de 1 a 5 e alterar sua avaliação. A coleção em **Minha conta → Meus favoritos** é paginada e ordenada pela data em que cada filme foi salvo.
@@ -112,11 +114,11 @@ O detalhe do filme exibe a média e o total de avaliações. Depois de entrar, v
 - `PUT /api/filmes/{id}/avaliacao` recebe `nota` e retorna a nota atual com o resumo atualizado.
 - `GET /api/favoritos?pagina=1` retorna a coleção pessoal, incluindo a data de cada favorito.
 
-Essas rotas usam a identidade do token bearer. Cada conta mantém, por filme, até um favorito e uma avaliação atual.
+Essas rotas usam a identidade do token bearer. Cada conta mantém, por filme, até um favorito e uma avaliação atual. A coleção preserva favoritos fora do país da conta, e abrir o detalhe de um deles exige disponibilidade no país cadastrado.
 
 ### Planos demonstrativos
 
-Em **Minha conta → Assinatura**, é possível consultar os planos do catálogo, contratar, trocar, cancelar e conferir o histórico. Os valores em reais são demonstrativos. O catálogo usa a tabela `plano`, preenchida pela carga inicial a partir de `seeds/planos.csv`.
+Em **Minha conta → Assinatura**, é possível consultar os planos do catálogo, contratar, trocar, cancelar e conferir o histórico. Os valores em reais são demonstrativos. O catálogo usa a tabela `plano`, preenchida pela carga inicial a partir de `seeds/planos.csv`. Registros com os nomes legados `Basico` e `Padrao` aparecem como Básico e Padrão.
 
 - `GET /api/assinaturas` retorna os planos, a assinatura vigente e o histórico da conta.
 - `PUT /api/assinaturas` recebe `{"id_plano": 1}` para contratar ou trocar e retorna o estado atualizado. Escolher o plano já vigente preserva o histórico.
