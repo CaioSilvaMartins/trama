@@ -128,9 +128,9 @@ Todas as operações de assinatura usam o token bearer para identificar a conta.
 
 ### Reprodução demonstrativa e progresso
 
-A migração 003 cria as tabelas `reproducao` e `progresso_reproducao`. O clipe original do Trama usa MP4 H.264, tem 30 segundos e fica em `media/trama-demo.mp4`. Ele não contém áudio. A ficha do filme vinculado exibe **Vídeo demonstrativo**. A reprodução exige sessão de conta válida, assinatura vigente e disponibilidade do filme no país da conta.
+A migração 003 cria as tabelas `reproducao` e `progresso_reproducao`. O clipe original do Trama tem 30 segundos e é silencioso. As versões MP4 H.264 ficam em `media/trama-demo.mp4` (SD, 360p) e `media/trama-demo-hd.mp4` (HD, 720p). A ficha do filme vinculado exibe **Vídeo demonstrativo**. A reprodução exige sessão de conta válida, assinatura vigente e disponibilidade do filme no país da conta.
 
-Na carga padrão, configure `TRAMA_DEMO_FILM_ID=5` no processo da API para vincular o clipe a **O Jardim das Estrelas**. O filme está disponível no Brasil nessa carga. Em outra base, confira o ID com `SELECT id FROM filme WHERE titulo = 'O Jardim das Estrelas';` e use uma conta de um país onde o filme esteja disponível. Sem a variável, o clipe fica sem vínculo. Se a pasta de mídia for diferente, indique o diretório em `TRAMA_MEDIA_ROOT`, mantendo o nome do arquivo.
+Na carga padrão, configure `TRAMA_DEMO_FILM_ID=5` no processo da API para vincular o clipe a **O Jardim das Estrelas**. O filme está disponível no Brasil nessa carga. Em outra base, confira o ID com `SELECT id FROM filme WHERE titulo = 'O Jardim das Estrelas';` e use uma conta de um país onde o filme esteja disponível. Sem a variável, o clipe fica sem vínculo. Se a pasta de mídia for diferente, indique o diretório em `TRAMA_MEDIA_ROOT`, mantendo os nomes dos arquivos.
 
 ```powershell
 $env:TRAMA_DEMO_FILM_ID = '5'
@@ -140,11 +140,15 @@ $env:TRAMA_DEMO_FILM_ID = '5'
 
 Sirva a interface e `/api` pela mesma origem. Em hospedagem HTTPS com TLS terminado no proxy, configure `TRAMA_MEDIA_SECURE=1` na API para marcar o cookie de mídia como `Secure`.
 
-- `POST /api/filmes/{id}/reproducoes` recebe token bearer e `tentativa` UUID v4. Retorna o ID da reprodução, a URL relativa da mídia, a posição salva e a duração em milissegundos. Repetir uma tentativa da sessão atual renova o cookie sem criar outra sessão.
-- `GET` e `HEAD /api/reproducoes/{id}/midia` exigem o cookie HttpOnly da reprodução e revalidam a sessão de conta, assinatura e disponibilidade. O cookie expira em dez minutos e só é enviado para o caminho da sua mídia. O endpoint aceita um intervalo de bytes, inclusive prefixo aberto ou sufixo. A resposta privada usa `Cache-Control: no-store`.
-- `PUT /api/reproducoes/{id}/progresso` recebe o bearer original e um evento com `sequencia`, `posicao_ms` e `evento` (`progresso`, `encerrar` ou `concluir`). Eventos repetidos ou anteriores são ignorados. Uma posição menor é válida quando a sequência avança. Se houver mais de uma sessão, só a mais recente atualiza o marcador.
+- `POST /api/filmes/{id}/reproducoes` recebe token bearer e `tentativa` UUID v4. Retorna o ID, a URL relativa, a posição e a duração em milissegundos e as qualidades permitidas. Repetir a tentativa mantém o ID e o slot ativo, ou volta a ocupar uma vaga após inatividade.
+- `GET` e `HEAD /api/reproducoes/{id}/midia` exigem o cookie HttpOnly e revalidam sessão, assinatura, disponibilidade, slot e qualidade. A URL usa SD por padrão. O parâmetro `qualidade=HD` solicita a variante HD. O cookie expira em dez minutos e fica vinculado ao caminho da mídia. A entrega aceita um intervalo de bytes e usa `Cache-Control: no-store`.
+- `PUT /api/reproducoes/{id}/progresso` recebe o bearer original, `sequencia`, `posicao_ms`, `evento` (`progresso`, `encerrar` ou `concluir`) e `qualidade` opcional. Eventos repetidos ou anteriores são ignorados. Uma posição menor é válida quando a sequência avança.
 
-O player salva periodicamente, ao pausar e após um seek, e tenta guardar o ponto final ao sair da ficha ou fechar a página. A conclusão volta o marcador para o começo. O encerramento pode ficar sem registro em caso de perda abrupta de conexão ou do processo do navegador. Os dados já entregues ao player podem ficar em seu buffer. Limite de dispositivos, variantes de qualidade e integração com as consultas acadêmicas de consumo ficam para a próxima entrega.
+Cada player ocupa um slot da conta. O limite é a quantidade de dispositivos do plano vigente. Abrir o vídeo, retomar a reprodução e gravar progresso registram atividade. Um slot fica disponível ao encerrar, concluir, revogar a sessão de login ou completar 60 segundos sem atividade. Após reduzir o plano, os slots válidos mais antigos têm prioridade. Quando o limite é atingido, a API responde `409` e o player orienta a liberar uma vaga.
+
+O player começa em SD. Planos que permitem HD, Full HD ou 4K podem selecionar a variante HD quando o arquivo está disponível. A troca mantém a posição e usa o mesmo slot. Uma redução de plano também é aplicada às próximas requisições de mídia e progresso. Vídeo já entregue ao navegador pode permanecer em seu buffer.
+
+O player salva periodicamente, ao pausar e após saltar para outra posição. A reprodução mais recente mantém o marcador enquanto tem um slot válido. Se a dona encerra sem slot, o ponto salvo passa para a sessão elegível mais recente do mesmo filme, quando houver. Se a dona salvou o ponto ao encerrar, outra sessão precisa enviar progresso autorizado antes de substituí-lo. A conclusão volta o marcador para o começo. O encerramento ao fechar a página depende de o último evento chegar à API. A integração com as consultas acadêmicas de consumo permanece pendente.
 
 ## Contas e migrações
 

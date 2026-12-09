@@ -168,6 +168,8 @@
 .playback video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
 .playback [role=alert] { color: #ffb9a4; }
 .playback button[aria-disabled=true] { opacity: .65; cursor: default; }
+.playback-quality { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.playback-quality select { min-height: 44px; padding: 6px 10px; color-scheme: dark; }
 
 .preferences h2 {
   font-size: clamp(26px, 3vw, 34px);

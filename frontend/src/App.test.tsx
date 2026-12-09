@@ -772,6 +772,7 @@ describe('reprodução demonstrativa', () => {
         lastAttempt = tentativa;
         return Response.json({
           id: playbackId, midia_url: `/api/reproducoes/${playbackId}/midia`, posicao_ms: bookmark, duracao_ms: 30_000,
+          qualidades: ['SD'],
         });
       }
       const match = /^\/api\/reproducoes\/(\d+)\/progresso$/.exec(path);
@@ -861,6 +862,7 @@ describe('reprodução demonstrativa', () => {
     header.focus();
     await act(async () => opening.respond(Response.json({
       id: 1, midia_url: '/api/reproducoes/1/midia', posicao_ms: 0, duracao_ms: 30_000,
+      qualidades: ['SD'],
     })));
     const player = playerAtMetadata();
     expect(document.activeElement).toBe(header);
@@ -870,6 +872,55 @@ describe('reprodução demonstrativa', () => {
     await act(async () => finishing.respond(new Response(null, { status: 204 })));
     expect(screen.getByText('Vídeo concluído.')).toBeTruthy();
     expect(document.activeElement).toBe(header);
+  });
+
+  it('informa o limite, repete o mesmo UUID e troca qualidade no mesmo player mantendo a posição', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const attempts: string[] = [];
+    const events: Array<{ evento: string; qualidade?: string; posicao_ms: number }> = [];
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [demo] }]);
+      if (path === '/api/filmes/31') return Response.json(detail);
+      if (path === '/api/filmes/31/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/filmes/31/reproducoes') {
+        attempts.push(JSON.parse(String(request?.body)).tentativa);
+        if (attempts.length === 1) {
+          return Response.json({ detail: { codigo: 'limite_reproducoes' } }, { status: 409 });
+        }
+        return Response.json({
+          id: 1, midia_url: '/api/reproducoes/1/midia', posicao_ms: 0, duracao_ms: 30_000,
+          qualidades: ['SD', 'HD'],
+        });
+      }
+      if (path === '/api/reproducoes/1/progresso') {
+        const event = JSON.parse(String(request?.body));
+        events.push(event);
+        if (event.qualidade === 'HD') {
+          return Response.json({ detail: { codigo: 'qualidade_do_plano' } }, { status: 403 });
+        }
+        return new Response(null, { status: 204 });
+      }
+    });
+    render(<App />);
+    await openDemo();
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
+    await screen.findByText(/Seu plano atingiu o limite de reproduções simultâneas/);
+    expect(attempts).toHaveLength(1);
+    click('Tentar abrir vídeo novamente');
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    expect(attempts).toEqual([attempts[0], attempts[0]]);
+    let player = playerAtMetadata();
+    player.currentTime = 8;
+    fireEvent.timeUpdate(player);
+    fill('Qualidade do vídeo', 'HD');
+    player = playerAtMetadata();
+    expect(player.getAttribute('src')).toBe('/api/reproducoes/1/midia?qualidade=HD');
+    expect(player.currentTime).toBe(8);
+    expect(attempts).toHaveLength(2);
+    fireEvent.play(player);
+    await screen.findByText(/Seu plano atual não inclui essa qualidade/);
+    expect(events.at(-1)).toMatchObject({ evento: 'progresso', qualidade: 'HD', posicao_ms: 8_000 });
   });
 });
 

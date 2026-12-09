@@ -1,12 +1,14 @@
 """Reprodução privada do clipe local e progresso por conta e filme."""
 
+import base64
+import hmac
 import os
 import re
 from datetime import timedelta
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path as ApiPath, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path as ApiPath, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, UUID4
@@ -14,13 +16,16 @@ from pydantic import BaseModel, ConfigDict, Field, UUID4
 from .accounts import bearer, usuario_atual
 from .config import inteiro_positivo
 from .database import cursor
-from .security import novo_token, token_hash
+from .security import token_hash
 
 router = APIRouter(prefix="/api", tags=["reprodução"])
 
 PASTA_PADRAO = Path(__file__).resolve().parents[1] / "media"
 DURACAO_DEMO_MS = 30_000
 SEGUNDOS_CREDENCIAL = 600
+SEGUNDOS_INATIVIDADE = 60
+QualidadeDemo = Literal["SD", "HD"]
+ARQUIVOS = {"SD": "trama-demo.mp4", "HD": "trama-demo-hd.mp4"}
 COOKIE_MIDIA = "trama_midia"
 PRIVADO = {"Cache-Control": "private, no-store"}
 INTERVALO_BYTES = re.compile(r"bytes=([0-9]*)-([0-9]*)", re.IGNORECASE)
@@ -36,6 +41,7 @@ class EventoReproducao(BaseModel):
     sequencia: int = Field(strict=True, gt=0, le=2_147_483_647)
     posicao_ms: int = Field(strict=True, ge=0, le=DURACAO_DEMO_MS)
     evento: Literal["progresso", "encerrar", "concluir"]
+    qualidade: QualidadeDemo = "SD"
 
 
 def tem_midia_demo(filme_id):
@@ -45,15 +51,19 @@ def tem_midia_demo(filme_id):
         return False
 
 
-def _arquivo_demo():
+def _arquivo_demo(qualidade):
     try:
         raiz = Path(os.getenv("TRAMA_MEDIA_ROOT", str(PASTA_PADRAO))).resolve(strict=True)
-        caminho = (raiz / "trama-demo.mp4").resolve(strict=True)
+        caminho = (raiz / ARQUIVOS[qualidade]).resolve(strict=True)
         if caminho.is_relative_to(raiz) and caminho.is_file():
             return caminho
     except (OSError, RuntimeError, ValueError):
         pass
-    raise HTTPException(503, "O vídeo demonstrativo está indisponível.", headers=PRIVADO)
+    return None
+
+
+def _midia_indisponivel():
+    return HTTPException(503, "O vídeo demonstrativo está indisponível.", headers=PRIVADO)
 
 
 def _agora_utc(cur):
@@ -88,13 +98,16 @@ def _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora):
         cur.execute("SELECT 1 FROM filme_pais WHERE id_filme = %s AND id_pais = %s", (filme_id, pais_id))
         if cur.fetchone():
             cur.execute("""
-                SELECT 1 FROM assinatura
-                WHERE id_cliente = %s AND data_inicio <= %s
-                  AND (data_termino IS NULL OR %s < data_termino)
+                SELECT p.quantidade_dispositivos, p.qualidade_maxima
+                FROM assinatura a JOIN plano p ON p.id = a.id_plano
+                WHERE a.id_cliente = %s AND a.data_inicio <= %s
+                  AND (a.data_termino IS NULL OR %s < a.data_termino)
+                ORDER BY a.data_inicio DESC, a.id DESC
                 LIMIT 1
             """, (cliente_id, agora, agora))
-            if cur.fetchone():
-                return
+            plano = cur.fetchone()
+            if plano:
+                return plano
             raise HTTPException(403, "Uma assinatura vigente é necessária para assistir.", headers=PRIVADO)
     raise HTTPException(404, "Vídeo indisponível para esta seleção.", headers=PRIVADO)
 
@@ -105,6 +118,77 @@ def _url_midia(reproducao_id):
 
 def _cookie_seguro(request):
     return request.url.scheme == "https" or os.getenv("TRAMA_MEDIA_SECURE") == "1"
+
+
+def _credencial_midia(bearer_token, chave):
+    digest = hmac.digest(bearer_token.encode(), f"trama-midia:{chave}".encode(), "sha256")
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def _qualidade_permitida(plano, qualidade):
+    return qualidade == "SD" or plano["qualidade_maxima"] in ("HD", "FULL_HD", "4K")
+
+
+def _exigir_qualidade(plano, qualidade):
+    if not _qualidade_permitida(plano, qualidade):
+        raise HTTPException(403, {"codigo": "qualidade_do_plano"}, headers=PRIVADO)
+
+
+def _limite():
+    return HTTPException(409, {"codigo": "limite_reproducoes"}, headers=PRIVADO)
+
+
+def _slots_ativos(cur, cliente_id, pais_id, agora, limite):
+    cur.execute("""
+        SELECT r.id, r.id_filme FROM reproducao r
+        JOIN sessao_acesso s ON s.token_hash = r.acesso_hash AND s.id_cliente = r.id_cliente
+        JOIN filme_pais fp ON fp.id_filme = r.id_filme AND fp.id_pais = %s
+        WHERE r.id_cliente = %s AND r.encerrada_em IS NULL
+          AND r.ultima_interacao_em > %s AND s.expira_em > %s
+        ORDER BY r.id
+        LIMIT %s
+    """, (pais_id, cliente_id, agora - timedelta(seconds=SEGUNDOS_INATIVIDADE), agora, limite))
+    return {linha["id"]: linha["id_filme"] for linha in cur.fetchall()}
+
+
+def _exigir_slot(sessao, reproducao_id, agora, slots):
+    if sessao["ultima_interacao_em"] <= agora - timedelta(seconds=SEGUNDOS_INATIVIDADE):
+        raise HTTPException(409, {"codigo": "reproducao_inativa"}, headers=PRIVADO)
+    if reproducao_id not in slots:
+        raise _limite()
+
+
+def _transferir_marcador_sem_slot(cur, cliente_id, filme_id, reproducao_id, slots):
+    sucessor = max((sessao_id for sessao_id, filme in slots.items() if filme == filme_id), default=None)
+    if sucessor is not None:
+        cur.execute("""
+            UPDATE progresso_reproducao SET id_reproducao = %s
+            WHERE id_cliente = %s AND id_filme = %s AND id_reproducao = %s
+        """, (sucessor, cliente_id, filme_id, reproducao_id))
+
+
+def _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots):
+    cur.execute("""
+        SELECT p.id_reproducao, r.encerrada_em
+        FROM progresso_reproducao p JOIN reproducao r ON r.id = p.id_reproducao
+        WHERE p.id_cliente = %s AND p.id_filme = %s
+    """, (cliente_id, filme_id))
+    marcador = cur.fetchone()
+    if not marcador:
+        return
+    dono = marcador["id_reproducao"]
+    if dono != reproducao_id:
+        if dono in slots:
+            return
+        # Um slot liberado pode tornar a outra sessão elegível novamente.
+        # Nesse caso, o próximo progresso confirma a retomada antes de substituir o ponto final.
+        if dados.evento != "progresso" and marcador["encerrada_em"] is not None:
+            return
+    posicao = 0 if dados.evento == "concluir" else dados.posicao_ms
+    cur.execute("""
+        UPDATE progresso_reproducao SET id_reproducao = %s, posicao_ms = %s
+        WHERE id_cliente = %s AND id_filme = %s
+    """, (reproducao_id, posicao, cliente_id, filme_id))
 
 
 def _intervalo_bytes(cabecalho, tamanho):
@@ -148,14 +232,18 @@ def iniciar_reproducao(
     cliente_id = usuario["id"]
     acesso_hash = token_hash(auth.credentials)
     chave = token_hash(f"{acesso_hash}:{filme_id}:{inicio.tentativa}")
-    credencial = novo_token()
+    credencial = _credencial_midia(auth.credentials, chave)
 
     with cursor() as cur:
         pais_id = _conta(cur, cliente_id, travar=True)
         agora = _agora_utc(cur)
         _exigir_acesso(cur, cliente_id, acesso_hash, agora)
-        _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora)
-        _arquivo_demo()
+        plano = _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora)
+        if _arquivo_demo("SD") is None:
+            raise _midia_indisponivel()
+        qualidades = ["SD"]
+        if _qualidade_permitida(plano, "HD") and _arquivo_demo("HD") is not None:
+            qualidades.append("HD")
 
         cur.execute("""
             SELECT id_reproducao, posicao_ms FROM progresso_reproducao
@@ -164,15 +252,28 @@ def iniciar_reproducao(
         progresso = cur.fetchone()
         posicao = progresso["posicao_ms"] if progresso else 0
         expira_em = agora + timedelta(seconds=SEGUNDOS_CREDENCIAL)
-        cur.execute("SELECT id, encerrada_em FROM reproducao WHERE chave_inicio = %s", (chave,))
+        cur.execute("""
+            SELECT id, encerrada_em, ultima_posicao_ms FROM reproducao WHERE chave_inicio = %s
+        """, (chave,))
         anterior = cur.fetchone()
+        limite = plano["quantidade_dispositivos"]
+        slots = _slots_ativos(cur, cliente_id, pais_id, agora, limite)
+        if anterior and anterior["encerrada_em"] is not None:
+            raise HTTPException(409, "Inicie uma nova reprodução.", headers=PRIVADO)
+        if (not anterior or anterior["id"] not in slots) and len(slots) >= limite:
+            raise _limite()
         if anterior:
             reproducao_id = anterior["id"]
-            if anterior["encerrada_em"] is not None or not progresso or progresso["id_reproducao"] != reproducao_id:
-                raise HTTPException(409, "Inicie uma nova reprodução.", headers=PRIVADO)
+            posicao = anterior["ultima_posicao_ms"]
+            if reproducao_id not in slots and progresso and progresso["id_reproducao"] not in slots:
+                cur.execute("""
+                    UPDATE progresso_reproducao SET id_reproducao = %s
+                    WHERE id_cliente = %s AND id_filme = %s
+                """, (reproducao_id, cliente_id, filme_id))
             cur.execute("""
-                UPDATE reproducao SET midia_hash = %s, midia_expira_em = %s WHERE id = %s
-            """, (token_hash(credencial), expira_em, reproducao_id))
+                UPDATE reproducao SET midia_hash = %s, midia_expira_em = %s, ultima_interacao_em = %s
+                WHERE id = %s
+            """, (token_hash(credencial), expira_em, agora, reproducao_id))
         else:
             cur.execute("""
                 INSERT INTO reproducao (
@@ -194,18 +295,25 @@ def iniciar_reproducao(
         COOKIE_MIDIA, credencial, max_age=SEGUNDOS_CREDENCIAL, path=midia_url,
         httponly=True, secure=_cookie_seguro(request), samesite="strict",
     )
-    return {"id": reproducao_id, "midia_url": midia_url, "posicao_ms": posicao, "duracao_ms": DURACAO_DEMO_MS}
+    return {
+        "id": reproducao_id, "midia_url": midia_url, "posicao_ms": posicao,
+        "duracao_ms": DURACAO_DEMO_MS, "qualidades": qualidades,
+    }
 
 
 @router.api_route("/reproducoes/{reproducao_id}/midia", methods=["GET", "HEAD"])
-def midia_reproducao(request: Request, reproducao_id: int = ApiPath(gt=0, le=2_147_483_647)):
+def midia_reproducao(
+    request: Request,
+    reproducao_id: int = ApiPath(gt=0, le=2_147_483_647),
+    qualidade: QualidadeDemo = Query(default="SD"),
+):
     credencial = request.cookies.get(COOKIE_MIDIA, "")
     if len(credencial) != 43:
         raise _acesso_invalido()
     with cursor() as cur:
         agora = _agora_utc(cur)
         cur.execute("""
-            SELECT id_cliente, id_filme, acesso_hash FROM reproducao
+            SELECT id_cliente, id_filme, acesso_hash, ultima_interacao_em FROM reproducao
             WHERE id = %s AND midia_hash = %s AND midia_expira_em > %s AND encerrada_em IS NULL
         """, (reproducao_id, token_hash(credencial), agora))
         sessao = cur.fetchone()
@@ -213,8 +321,14 @@ def midia_reproducao(request: Request, reproducao_id: int = ApiPath(gt=0, le=2_1
             raise _acesso_invalido()
         cliente_id = sessao["id_cliente"]
         _exigir_acesso(cur, cliente_id, sessao["acesso_hash"], agora)
-        _autorizar_filme(cur, cliente_id, sessao["id_filme"], _conta(cur, cliente_id), agora)
-    caminho = _arquivo_demo()
+        pais_id = _conta(cur, cliente_id)
+        plano = _autorizar_filme(cur, cliente_id, sessao["id_filme"], pais_id, agora)
+        slots = _slots_ativos(cur, cliente_id, pais_id, agora, plano["quantidade_dispositivos"])
+        _exigir_slot(sessao, reproducao_id, agora, slots)
+        _exigir_qualidade(plano, qualidade)
+    caminho = _arquivo_demo(qualidade)
+    if caminho is None:
+        raise _midia_indisponivel()
     tamanho = caminho.stat().st_size
     intervalo = request.headers.get("range")
     headers = {**PRIVADO, "Accept-Ranges": "bytes"}
@@ -251,7 +365,8 @@ def atualizar_progresso(
         agora = _agora_utc(cur)
         _exigir_acesso(cur, cliente_id, acesso_hash, agora)
         cur.execute("""
-            SELECT id_filme, ultima_sequencia, encerrada_em FROM reproducao
+            SELECT id_filme, ultima_sequencia, ultima_posicao_ms, ultima_interacao_em, encerrada_em
+            FROM reproducao
             WHERE id = %s AND id_cliente = %s AND acesso_hash = %s
         """, (reproducao_id, cliente_id, acesso_hash))
         sessao = cur.fetchone()
@@ -260,18 +375,28 @@ def atualizar_progresso(
         if sessao["encerrada_em"] is not None or dados.sequencia <= sessao["ultima_sequencia"]:
             return
         filme_id = sessao["id_filme"]
-        _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora)
         encerra = dados.evento != "progresso"
+        slots = {}
+        autorizada = False
+        try:
+            plano = _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora)
+            slots = _slots_ativos(cur, cliente_id, pais_id, agora, plano["quantidade_dispositivos"])
+            _exigir_slot(sessao, reproducao_id, agora, slots)
+            _exigir_qualidade(plano, dados.qualidade)
+            autorizada = True
+        except HTTPException as erro:
+            if not encerra or erro.status_code not in (403, 404, 409):
+                raise
+        posicao = dados.posicao_ms if autorizada else sessao["ultima_posicao_ms"]
         cur.execute("""
             UPDATE reproducao SET ultima_sequencia = %s, ultima_posicao_ms = %s,
                 ultima_interacao_em = %s, encerrada_em = %s
             WHERE id = %s
-        """, (dados.sequencia, dados.posicao_ms, agora, agora if encerra else None, reproducao_id))
-        posicao = 0 if dados.evento == "concluir" else dados.posicao_ms
-        cur.execute("""
-            UPDATE progresso_reproducao SET posicao_ms = %s
-            WHERE id_cliente = %s AND id_filme = %s AND id_reproducao = %s
-        """, (posicao, cliente_id, filme_id, reproducao_id))
+        """, (dados.sequencia, posicao, agora, agora if encerra else None, reproducao_id))
+        if autorizada:
+            _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots)
+        elif reproducao_id not in slots:
+            _transferir_marcador_sem_slot(cur, cliente_id, filme_id, reproducao_id, slots)
     if encerra:
         response.delete_cookie(
             COOKIE_MIDIA, path=_url_midia(reproducao_id),
