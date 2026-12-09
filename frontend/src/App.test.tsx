@@ -359,7 +359,7 @@ describe('cadastro e recuperação', () => {
     click('Criar conta');
 
     expect((await screen.findByRole('alert')).textContent).toContain('Já existe uma conta');
-    expect(document.activeElement).toBe(screen.getByLabelText('Email'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Email')));
     expect(sessionStorage.getItem('sessao')).toBeNull();
   });
 
@@ -708,6 +708,168 @@ describe('catálogo pelo país da conta', () => {
     expect(callsTo('filmes/24/preferencias')).toHaveLength(0);
     click(/Voltar aos favoritos/);
     expect(await screen.findByRole('button', { name: /Filme de Portugal/ })).toBeTruthy();
+  });
+});
+
+describe('reprodução demonstrativa', () => {
+  const genre = { id: 7, tipo: 'Aventura' };
+  const demo = { id: 31, titulo: 'Filme de demonstração', ano_lancamento: 2020, duracao: 100 };
+  const detail = { ...demo, generos: [genre], midia_demo: true, avaliacoes: { media: null, quantidade: 0 } };
+
+  async function openDemo() {
+    fireEvent.click(await screen.findByRole('button', { name: /Filme de demonstração/ }));
+  }
+
+  function playerAtMetadata() {
+    const player = screen.getByLabelText('Vídeo demonstrativo do Trama, sem áudio') as HTMLVideoElement;
+    Object.defineProperty(player, 'duration', { value: 30 });
+    fireEvent.loadedMetadata(player);
+    return player;
+  }
+
+  it('pede login e informa quando a conta não tem assinatura vigente', async () => {
+    setupFetch((path) => {
+      if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [demo] }]);
+      if (path === '/api/filmes/31') return Response.json(detail);
+      if (path === '/api/filmes/31/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/login') return Response.json({ token: bearer, tipo: 'bearer', expira_em_segundos: 28800 });
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/filmes/31/reproducoes') return new Response(null, { status: 403 });
+    });
+    render(<App />);
+    await openDemo();
+    fireEvent.click(await screen.findByRole('button', { name: 'Entrar para assistir' }));
+    expect(callsTo('filmes/31/reproducoes')).toHaveLength(0);
+    fill('Email', profile.email);
+    fill('Senha', password);
+    click('Entrar');
+    await screen.findByText(profile.email);
+    click(/Voltar ao catálogo/);
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
+    expect(await screen.findByText('Você precisa de uma assinatura vigente para assistir.')).toBeTruthy();
+    expect(screen.queryByLabelText(/Vídeo demonstrativo do Trama/)).toBeNull();
+  });
+
+  it('reutiliza tentativas, salva seek e saída, retoma e distingue conclusão', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const attempts: string[] = [];
+    const events: Array<{ id: number; evento: string; posicao_ms: number; sequencia: number; keepalive?: boolean }> = [];
+    let bookmark = 8_750;
+    let playbackId = 0;
+    let lastAttempt: string;
+    let completionFailed = false;
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [demo] }]);
+      if (path === '/api/filmes/31') return Response.json(detail);
+      if (path === '/api/filmes/31/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/filmes/31/reproducoes') {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        const { tentativa } = JSON.parse(String(request?.body));
+        attempts.push(tentativa);
+        if (attempts.length === 1) return new Response(null, { status: 503 });
+        if (tentativa !== lastAttempt) playbackId++;
+        lastAttempt = tentativa;
+        return Response.json({
+          id: playbackId, midia_url: `/api/reproducoes/${playbackId}/midia`, posicao_ms: bookmark, duracao_ms: 30_000,
+        });
+      }
+      const match = /^\/api\/reproducoes\/(\d+)\/progresso$/.exec(path);
+      if (match) {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        const event = JSON.parse(String(request?.body));
+        events.push({ id: Number(match[1]), ...event, keepalive: request?.keepalive });
+        if (events.length === 1) return new Response(null, { status: 503 });
+        if (event.evento === 'concluir' && !completionFailed) {
+          completionFailed = true;
+          return new Response(null, { status: 503 });
+        }
+        bookmark = event.evento === 'concluir' ? 0 : event.posicao_ms;
+        return new Response(null, { status: 204 });
+      }
+    });
+    render(<App />);
+    await openDemo();
+    const opener = await screen.findByRole('button', { name: 'Abrir vídeo' });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByText('Não foi possível abrir o vídeo. Tente novamente.');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Tentar abrir vídeo novamente' }));
+    click('Tentar abrir vídeo novamente');
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    expect(attempts[0]).toBe(attempts[1]);
+    let player = playerAtMetadata();
+    expect(document.activeElement).toBe(player);
+    expect(player.getAttribute('src')).toBe('/api/reproducoes/1/midia');
+    expect(player.currentTime).toBe(8.75);
+    player.currentTime = 6;
+    fireEvent.seeked(player);
+    await screen.findByText('Não foi possível salvar o progresso.');
+    const retrySave = screen.getByRole('button', { name: 'Tentar salvar novamente' });
+    retrySave.focus();
+    fireEvent.click(retrySave);
+    await waitFor(() => expect(screen.queryByText('Não foi possível salvar o progresso.')).toBeNull());
+    expect(document.activeElement).toBe(player);
+    expect(events[0]).toEqual({ id: 1, evento: 'progresso', posicao_ms: 6_000, sequencia: 1, keepalive: false });
+    expect(events[1]).toEqual(events[0]);
+    player.currentTime = 9.75;
+    fireEvent.timeUpdate(player);
+    click(/Voltar ao catálogo/);
+    expect(events.at(-1)).toMatchObject({ id: 1, evento: 'encerrar', posicao_ms: 9_750, keepalive: true });
+
+    await openDemo();
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    player = playerAtMetadata();
+    expect(player.currentTime).toBe(9.75);
+    expect(player.getAttribute('src')).toBe('/api/reproducoes/2/midia');
+    player.focus();
+    fireEvent.ended(player);
+    const completionRetry = await screen.findByRole('button', { name: 'Tentar salvar novamente' });
+    expect(document.activeElement).toBe(completionRetry);
+    fireEvent.click(completionRetry);
+    await screen.findByText('Vídeo concluído.');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Assistir novamente' }));
+    expect(events.at(-1)).toMatchObject({ id: 2, evento: 'concluir', posicao_ms: 30_000 });
+    expect(events.at(-1)).toEqual(events.at(-2));
+    click('Assistir novamente');
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    player = playerAtMetadata();
+    expect(player.currentTime).toBe(0);
+  });
+
+  it('preserva o foco fora do player durante abertura e conclusão pendentes', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const opening = pendingResponse();
+    const finishing = pendingResponse();
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [demo] }]);
+      if (path === '/api/filmes/31') return Response.json(detail);
+      if (path === '/api/filmes/31/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/filmes/31/reproducoes') return opening.promise;
+      if (path === '/api/reproducoes/1/progresso') {
+        return JSON.parse(String(request?.body)).evento === 'concluir' ? finishing.promise : new Response(null, { status: 204 });
+      }
+    });
+    render(<App />);
+    await openDemo();
+    const opener = await screen.findByRole('button', { name: 'Abrir vídeo' });
+    const header = screen.getByRole('button', { name: 'Minha conta' });
+    opener.focus();
+    fireEvent.click(opener);
+    header.focus();
+    await act(async () => opening.respond(Response.json({
+      id: 1, midia_url: '/api/reproducoes/1/midia', posicao_ms: 0, duracao_ms: 30_000,
+    })));
+    const player = playerAtMetadata();
+    expect(document.activeElement).toBe(header);
+    player.focus();
+    fireEvent.ended(player);
+    header.focus();
+    await act(async () => finishing.respond(new Response(null, { status: 204 })));
+    expect(screen.getByText('Vídeo concluído.')).toBeTruthy();
+    expect(document.activeElement).toBe(header);
   });
 });
 

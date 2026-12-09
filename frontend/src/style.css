@@ -160,6 +160,15 @@
   padding-top: 26px;
 }
 
+.playback {
+  max-width: 780px;
+  margin-top: 38px;
+}
+.playback h2 { margin-bottom: 14px; font-size: clamp(26px, 3vw, 34px); }
+.playback video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; }
+.playback [role=alert] { color: #ffb9a4; }
+.playback button[aria-disabled=true] { opacity: .65; cursor: default; }
+
 .preferences h2 {
   font-size: clamp(26px, 3vw, 34px);
 }

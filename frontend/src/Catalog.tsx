@@ -23,6 +23,7 @@ export type Filme = FilmeResumo & {
   produtora: string;
   generos: Genero[];
   avaliacoes: RatingSummary;
+  midia_demo: boolean;
 };
 
 type CatalogAccess = {
@@ -280,13 +281,14 @@ function MovieList({ path, attempt, token, onExpire, page, onPage, onSelect, onR
   );
 }
 
-export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites, onRetry, onClose, renderPreferences }: CatalogAccess & {
+export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites, onRetry, onClose, renderPlayback, renderPreferences }: CatalogAccess & {
   id: number;
   pais: string;
   attempt: number;
   fromFavorites: boolean;
   onRetry: () => void;
   onClose: () => void;
+  renderPlayback: (movie: Filme) => ReactNode;
   renderPreferences: (movie: Filme) => ReactNode;
 }) {
   const path = 'filmes/' + id + (pais && !token ? '?' + new URLSearchParams({ pais }) : '');
@@ -318,6 +320,7 @@ export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites,
             <p><b>Idioma original</b><br />{response.data.idioma_original}</p>
             <p><b>Produtora</b><br />{response.data.produtora}</p>
           </div>
+          {response.data.midia_demo ? renderPlayback(response.data) : null}
           {renderPreferences(response.data)}
         </>
       ) : null}

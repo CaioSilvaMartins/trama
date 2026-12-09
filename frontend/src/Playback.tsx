@@ -1,0 +1,260 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { HttpError, playbackApi, type EventoReproducao, type Reproducao } from './api';
+
+const SAVE_INTERVAL_MS = 5_000;
+
+type PlayerState =
+  | { status: 'idle' | 'opening' | 'finishing' | 'finished' }
+  | { status: 'playing'; media: Reproducao }
+  | { status: 'error'; message: string };
+
+type PlaybackSession = {
+  id: number;
+  sequencia: number;
+  position: number;
+  duration: number;
+  loaded: boolean;
+  finalEvent?: EventoReproducao;
+  lastSent: number;
+  lastSentAt: number;
+};
+
+type FocusTarget = 'video' | 'action' | 'retry';
+
+function openingError(error: unknown) {
+  if (error instanceof HttpError && error.status === 403) return 'Você precisa de uma assinatura vigente para assistir.';
+  if (error instanceof HttpError && error.status === 404) return 'Vídeo indisponível nesta seleção.';
+  return 'Não foi possível abrir o vídeo. Tente novamente.';
+}
+
+export function MoviePlayback({ movieId, token, onSignIn, onExpire }: {
+  movieId: number;
+  token?: string;
+  onSignIn: () => void;
+  onExpire: (token: string) => void;
+}) {
+  return (
+    <section className="playback" aria-labelledby="playback-title">
+      <h2 id="playback-title">Vídeo demonstrativo</h2>
+      {token ? <SignedPlayer key={token} movieId={movieId} token={token} onExpire={onExpire} /> : (
+        <button type="button" className="preference-action" onClick={onSignIn}>Entrar para assistir</button>
+      )}
+    </section>
+  );
+}
+
+function SignedPlayer({ movieId, token, onExpire }: {
+  movieId: number;
+  token: string;
+  onExpire: (token: string) => void;
+}) {
+  const [state, setState] = useState<PlayerState>({ status: 'idle' });
+  const [failed, setFailed] = useState<EventoReproducao>();
+  const tentativa = useRef<string>(null);
+  const active = useRef<PlaybackSession>(null);
+  const video = useRef<HTMLVideoElement>(null);
+  const action = useRef<HTMLButtonElement>(null);
+  const retry = useRef<HTMLButtonElement>(null);
+  const nextFocus = useRef<{ source: HTMLElement; target: FocusTarget }>(null);
+  const mounted = useRef(false);
+
+  const transferFocus = useCallback((source: HTMLElement | null, target: FocusTarget) => {
+    if (source && document.activeElement === source) nextFocus.current = { source, target };
+  }, []);
+
+  useLayoutEffect(() => {
+    const move = nextFocus.current;
+    nextFocus.current = null;
+    if (move && (document.activeElement === document.body || document.activeElement === move.source)) {
+      const destination = { video: video.current, action: action.current, retry: retry.current };
+      destination[move.target]?.focus();
+    }
+  }, [state, failed]);
+
+  const persist = useCallback((
+    session: PlaybackSession, event: EventoReproducao, background = false,
+  ) => {
+    void playbackApi.save(session.id, token, event, background).then(
+      () => {
+        if (background || !mounted.current || active.current !== session || session.sequencia !== event.sequencia) return;
+        transferFocus(retry.current, event.evento === 'concluir' ? 'action' : 'video');
+        setFailed(undefined);
+        if (event.evento === 'concluir') {
+          active.current = null;
+          tentativa.current = null;
+          setState({ status: 'finished' });
+        }
+      },
+      (error: unknown) => {
+        if (background || !mounted.current || active.current !== session || session.sequencia !== event.sequencia) return;
+        if (error instanceof HttpError && error.status === 401) {
+          onExpire(token);
+        } else if (error instanceof HttpError && (error.status === 403 || error.status === 404)) {
+          transferFocus(video.current, 'action');
+          transferFocus(retry.current, 'action');
+          setFailed(undefined);
+          setState({ status: 'error', message: openingError(error) });
+        } else {
+          if (event.evento === 'concluir') transferFocus(action.current, 'retry');
+          setFailed(event);
+        }
+      },
+    );
+  }, [onExpire, token, transferFocus]);
+
+  useEffect(() => {
+    mounted.current = true;
+    function close(persisted: boolean) {
+      const session = active.current;
+      if (!session) return;
+      if (session.finalEvent) {
+        if (!persisted) persist(session, session.finalEvent, true);
+        return;
+      }
+      if (persisted) video.current?.pause();
+      const event: EventoReproducao = {
+        evento: persisted ? 'progresso' : 'encerrar',
+        posicao_ms: session.position,
+        sequencia: ++session.sequencia,
+      };
+      if (!persisted) session.finalEvent = event;
+      persist(session, event, true);
+    }
+    function pageHide(event: PageTransitionEvent) {
+      close(event.persisted);
+    }
+    window.addEventListener('pagehide', pageHide);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('pagehide', pageHide);
+      close(false);
+    };
+  }, [persist]);
+
+  const actionBusy = state.status === 'opening' || state.status === 'finishing';
+
+  async function open() {
+    if (actionBusy) return;
+    setState({ status: 'opening' });
+    setFailed(undefined);
+    try {
+      tentativa.current ??= crypto.randomUUID();
+      let media: Reproducao;
+      try {
+        media = await playbackApi.start(movieId, token, tentativa.current);
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 409 || !mounted.current) throw error;
+        tentativa.current = crypto.randomUUID();
+        media = await playbackApi.start(movieId, token, tentativa.current);
+      }
+      if (!mounted.current) {
+        void playbackApi.save(media.id, token, {
+          evento: 'encerrar', posicao_ms: media.posicao_ms, sequencia: 1,
+        }, true).catch(() => {});
+        return;
+      }
+      const previous = active.current;
+      active.current = {
+        id: media.id,
+        sequencia: previous?.id === media.id ? previous.sequencia : 0,
+        position: previous?.id === media.id ? previous.position : media.posicao_ms,
+        duration: media.duracao_ms,
+        loaded: false,
+        lastSent: media.posicao_ms,
+        lastSentAt: performance.now(),
+      };
+      transferFocus(action.current, 'video');
+      setState({ status: 'playing', media });
+    } catch (error) {
+      if (!mounted.current) return;
+      if (error instanceof HttpError && error.status === 401) onExpire(token);
+      else setState({ status: 'error', message: openingError(error) });
+    }
+  }
+
+  function remember(player: HTMLVideoElement, immediate: boolean) {
+    const session = active.current;
+    if (!session?.loaded || session.finalEvent || player.seeking || !Number.isFinite(player.currentTime)) return;
+    session.position = Math.min(session.duration, Math.round(player.currentTime * 1000));
+    const now = performance.now();
+    if (session.position === session.lastSent || (!immediate && now - session.lastSentAt < SAVE_INTERVAL_MS)) return;
+    session.lastSent = session.position;
+    session.lastSentAt = now;
+    persist(session, { evento: 'progresso', posicao_ms: session.position, sequencia: ++session.sequencia });
+  }
+
+  function complete() {
+    const session = active.current;
+    if (!session || session.finalEvent) return;
+    session.finalEvent = {
+      evento: 'concluir',
+      posicao_ms: session.duration,
+      sequencia: ++session.sequencia,
+    };
+    transferFocus(video.current, 'action');
+    setState({ status: 'finishing' });
+    persist(session, session.finalEvent);
+  }
+
+  return (
+    <>
+      {state.status === 'error' ? <p role="alert">{state.message}</p> : null}
+      {state.status === 'opening' ? <p role="status">Carregando vídeo…</p> : null}
+      {state.status === 'finished' ? <p role="status">Vídeo concluído.</p> : null}
+      {state.status === 'finishing' && !failed ? <p role="status">Salvando a conclusão…</p> : null}
+      {state.status !== 'playing' ? (
+        <button
+          ref={action}
+          type="button"
+          className="preference-action"
+          aria-disabled={actionBusy || undefined}
+          onClick={() => void open()}
+        >
+          {{
+            idle: 'Abrir vídeo',
+            opening: 'Abrir vídeo',
+            finishing: 'Assistir novamente',
+            finished: 'Assistir novamente',
+            error: 'Tentar abrir vídeo novamente',
+          }[state.status]}
+        </button>
+      ) : null}
+      {state.status === 'playing' ? (
+        <video
+          ref={video}
+          tabIndex={0}
+          aria-label="Vídeo demonstrativo do Trama, sem áudio"
+          src={state.media.midia_url}
+          controls
+          playsInline
+          preload="metadata"
+          onLoadedMetadata={(event) => {
+            const session = active.current;
+            if (!session) return;
+            const player = event.currentTarget;
+            if (session.position && session.position / 1000 < player.duration) player.currentTime = session.position / 1000;
+            session.loaded = true;
+          }}
+          onTimeUpdate={(event) => remember(event.currentTarget, false)}
+          onSeeked={(event) => remember(event.currentTarget, true)}
+          onPause={(event) => remember(event.currentTarget, true)}
+          onEnded={complete}
+          onError={() => {
+            transferFocus(video.current, 'action');
+            transferFocus(retry.current, 'action');
+            setFailed(undefined);
+            setState({ status: 'error', message: 'Não foi possível carregar o vídeo. Tente novamente.' });
+          }}
+        />
+      ) : null}
+      {failed ? (
+        <>
+          <p role="alert">Não foi possível salvar o progresso.</p>
+          <button ref={retry} type="button" className="preference-action" onClick={() => {
+            if (active.current && active.current.sequencia === failed.sequencia) persist(active.current, failed);
+          }}>Tentar salvar novamente</button>
+        </>
+      ) : null}
+    </>
+  );
+}
