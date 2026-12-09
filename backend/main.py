@@ -9,6 +9,7 @@ from .accounts import router as accounts_router
 from .accounts import usuario_opcional
 from .config import origens_frontend
 from .database import cursor
+from .playback import router as playback_router, tem_midia_demo
 from .preferences import resumo_avaliacoes, router as preferences_router
 from .subscriptions import router as subscriptions_router
 
@@ -23,6 +24,7 @@ app.add_middleware(
 app.include_router(accounts_router)
 app.include_router(preferences_router)
 app.include_router(subscriptions_router)
+app.include_router(playback_router)
 
 DISPONIVEL_NO_PAIS = """EXISTS (
     SELECT 1 FROM filme_pais fp WHERE fp.id_filme = f.id AND fp.id_pais = %s
@@ -138,4 +140,5 @@ def filme(filme_id: int, response: Response, pais: int | None = Depends(pais_cat
         cur.execute("SELECT g.id, g.tipo FROM genero g JOIN filme_genero fg ON fg.id_genero=g.id WHERE fg.id_filme=%s ORDER BY g.tipo", (filme_id,))
         item["generos"] = cur.fetchall()
         item["avaliacoes"] = resumo_avaliacoes(cur, filme_id)
+        item["midia_demo"] = tem_midia_demo(filme_id)
         return item

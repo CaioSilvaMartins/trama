@@ -23,6 +23,7 @@ type RequestOptions = {
   body?: object;
   token?: string;
   signal?: AbortSignal;
+  keepalive?: boolean;
 };
 
 export class HttpError extends Error {
@@ -32,7 +33,7 @@ export class HttpError extends Error {
 }
 
 async function request(path: string, options: RequestOptions = {}) {
-  const { method = 'GET', body, token, signal } = options;
+  const { method = 'GET', body, token, signal, keepalive } = options;
   const headers = new Headers();
   if (body) headers.set('Content-Type', 'application/json');
   if (token) headers.set('Authorization', `Bearer ${token}`);
@@ -42,6 +43,7 @@ async function request(path: string, options: RequestOptions = {}) {
     headers,
     body: body ? JSON.stringify(body) : undefined,
     signal,
+    keepalive,
   });
   if (!response.ok) {
     const field = response.status === 422 ? await validationField(response) : undefined;
@@ -65,6 +67,22 @@ export async function getJson<T>(path: string, options?: RequestOptions): Promis
 
 export type RatingSummary = { media: number | null; quantidade: number };
 export type MoviePreferences = { favorito: boolean; nota: number | null };
+
+export type Reproducao = { id: number; midia_url: string; posicao_ms: number; duracao_ms: number };
+export type EventoReproducao = {
+  sequencia: number;
+  posicao_ms: number;
+  evento: 'progresso' | 'encerrar' | 'concluir';
+};
+
+export const playbackApi = {
+  start: (movieId: number, token: string, tentativa: string) => getJson<Reproducao>(
+    `filmes/${movieId}/reproducoes`, { method: 'POST', body: { tentativa }, token },
+  ),
+  async save(id: number, token: string, event: EventoReproducao, keepalive?: boolean) {
+    await request(`reproducoes/${id}/progresso`, { method: 'PUT', body: event, token, keepalive });
+  },
+};
 
 export const preferencesApi = {
   favorite: async (id: number, favorite: boolean, token: string) => {

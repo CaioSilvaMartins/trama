@@ -200,11 +200,13 @@ A contratação, a troca e o cancelamento têm efeito imediato no relógio UTC d
 
 Adicionar reprodução de vídeos autorizados e registrar o consumo a partir de eventos da aplicação.
 
+O primeiro marco usa um clipe demonstrativo local, servido por um endpoint privado que valida a conta, a vigência da assinatura e a disponibilidade no país. O player registra início, encerramento e progresso em tabelas próprias, preserva o ponto para retomada e aceita buscas no vídeo sem confundir uma posição menor com uma atualização antiga. A reprodução registra o país no momento do início.
+
 Definir armazenamento e entrega de mídia; manter no MySQL os metadados e as referências aos arquivos.
 
 Autorizar acesso conforme assinatura, disponibilidade por país e qualidade permitida.
 
-Integrar player, início e encerramento de sessão, atualização de progresso e retomada. Tratar interrupções, eventos repetidos e o limite de dispositivos.
+Validar interrupções e retomada em navegador. O limite simultâneo de dispositivos, múltiplas qualidades e a integração dos eventos reais às consultas de consumo permanecem pendentes após o clipe demonstrativo.
 
 **Critério de conclusão:** Um usuário autorizado consegue assistir, sair e continuar de onde parou, com progresso e histórico coerentes.
 
@@ -269,4 +271,4 @@ O coordenador publica no GitHub cada mudança coerente após revisar o diff e ex
 
 ## Próxima ação
 
-Após a etapa 5, avançar para reprodução e progresso. Definir o armazenamento da mídia, autorizar reprodução conforme a assinatura vigente e a disponibilidade por país, e integrar o player com registro de sessões e retomada. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.
+Após a primeira entrega de reprodução, avançar nas variantes de qualidade, no limite simultâneo de dispositivos e na integração com as consultas de consumo. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.

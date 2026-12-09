@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Account } from './Account';
 import { type Pais } from './api';
 import { Catalog, initialFilters, MovieDetail, useCatalogRequest, type Genero } from './Catalog';
+import { MoviePlayback } from './Playback';
 import { FavoriteCollection, MovieInteractions } from './Preferences';
 import { useAuthSession } from './useAuthSession';
 
@@ -103,6 +104,9 @@ export function App() {
           <MovieDetail key={selected} id={selected} pais={filters.pais} attempt={retry}
             token={token} onExpire={auth.expireSession}
             fromFavorites={favoritesOpen} onRetry={retryRequest} onClose={closeMovie}
+            renderPlayback={(movie) => (
+              <MoviePlayback movieId={movie.id} token={token} onSignIn={openAccount} onExpire={auth.expireSession} />
+            )}
             renderPreferences={(movie) => (
               <MovieInteractions movieId={movie.id} summary={movie.avaliacoes} token={token}
                 onSignIn={openAccount} onExpire={auth.expireSession} />
