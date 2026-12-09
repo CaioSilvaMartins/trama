@@ -208,6 +208,8 @@ Autorizar acesso conforme assinatura, disponibilidade por país e qualidade perm
 
 O clipe tem variantes SD e HD, protegidas pelo limite de qualidade do plano. O limite simultâneo conta um slot por player da conta. Slots expiram por inatividade ou revogação do login, e reduções no limite dão prioridade às reproduções mais antigas. A integração dos eventos reais às consultas de consumo permanece pendente.
 
+A próxima entrega acrescentará uma variante 4K (2160p) ao clipe demonstrativo. O seletor exibirá 4K apenas quando a mídia estiver disponível nessa resolução e o plano vigente permitir. A API conferirá a permissão em cada pedido de mídia. A troca entre qualidades deve preservar a posição do vídeo e a mesma vaga de reprodução.
+
 **Critério de conclusão:** Um usuário autorizado consegue assistir, sair e continuar de onde parou, com progresso e histórico coerentes.
 
 ## Administração verificação e publicação
@@ -274,4 +276,4 @@ O coordenador publica no GitHub cada mudança coerente após revisar o diff e ex
 
 ## Próxima ação
 
-Após a entrega de reprodução, avançar na integração dos eventos do player com as consultas de consumo e nas operações de administração. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.
+Implementar 4K no player demonstrativo antes do carrossel “Continuar assistindo”. Em seguida, avançar na integração dos eventos do player com as consultas de consumo e nas operações de administração. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.
