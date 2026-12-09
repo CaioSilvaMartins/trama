@@ -55,6 +55,13 @@ export function useCatalogRequest<T>(path: string, attempt: number, token?: stri
 
 const colors = ['#b68a6c', '#b5a989', '#73958d', '#ac7772', '#8c94a5', '#a4a37f'];
 
+function formatDuration(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const remaining = minutes % 60;
+  if (hours === 0) return `${minutes} min`;
+  return remaining === 0 ? `${hours}h` : `${hours}h ${remaining} min`;
+}
+
 export function MovieCard({ movie, onSelect }: { movie: FilmeResumo; onSelect: (id: number) => void }) {
   return (
     <button type="button" className="card" onClick={() => onSelect(movie.id)}>
@@ -65,7 +72,7 @@ export function MovieCard({ movie, onSelect }: { movie: FilmeResumo; onSelect: (
       </div>
       <div className="card-info">
         <strong>{movie.titulo}</strong>
-        <span>{movie.ano_lancamento} · {movie.duracao} min</span>
+        <span>{movie.ano_lancamento} · {formatDuration(movie.duracao)}</span>
       </div>
     </button>
   );
@@ -301,7 +308,10 @@ export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites,
       {response.status === 'ready' ? (
         <>
           <h1>{response.data.titulo}</h1>
-          <p className="meta">{response.data.ano_lancamento} <span>•</span> {response.data.duracao} min <span>•</span> {response.data.classificacao_indicativa} anos</p>
+          <p className="meta">
+            {response.data.ano_lancamento} <span>•</span> {formatDuration(response.data.duracao)} <span>•</span>{' '}
+            {response.data.classificacao_indicativa === 0 ? 'Livre' : `${response.data.classificacao_indicativa} anos`}
+          </p>
           <p className="synopsis">{response.data.sinopse}</p>
           <div className="facts">
             <p><b>Gêneros</b><br />{response.data.generos.map((item) => item.tipo).join(', ') || 'Não informado'}</p>

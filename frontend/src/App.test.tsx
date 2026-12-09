@@ -426,6 +426,28 @@ describe('cadastro e recuperação', () => {
   });
 });
 
+it.each([
+  [86, 0, '1h 26 min', 'Livre'],
+  [45, 12, '45 min', '12 anos'],
+  [60, 16, '1h', '16 anos'],
+])('formata %i minutos e a classificação %i no catálogo', async (minutes, rating, duration, classification) => {
+  const genre = { id: 7, tipo: 'Aventura' };
+  const movie = { id: 24, titulo: 'Filme de teste', ano_lancamento: 2020, duracao: minutes };
+  setupFetch((path) => {
+    if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [movie] }]);
+    if (path === '/api/filmes/24') return Response.json({
+      ...movie, classificacao_indicativa: rating, generos: [genre],
+      avaliacoes: { media: null, quantidade: 0 },
+    });
+  });
+  const { container } = render(<App />);
+  const card = await screen.findByRole('button', { name: /Filme de teste/ });
+  expect(within(card).getByText(`2020 · ${duration}`)).toBeTruthy();
+  fireEvent.click(card);
+  await screen.findByRole('heading', { name: 'Filme de teste' });
+  expect(container.querySelector('.meta')?.textContent).toBe(`2020 • ${duration} • ${classification}`);
+});
+
 it('mantém o filtro por país do catálogo ao abrir e fechar a conta', async () => {
   setupFetch(() => undefined);
   render(<App />);
