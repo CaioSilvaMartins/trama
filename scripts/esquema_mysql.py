@@ -160,6 +160,40 @@ ASSINATURAS = {
     ),
 }
 
+REPRODUCAO = {
+    "reproducao": Tabela(
+        {
+            "id": ID,
+            "id_cliente": INTEIRO,
+            "id_filme": INTEIRO,
+            "id_pais": INTEIRO,
+            "chave_inicio": TOKEN,
+            "acesso_hash": TOKEN,
+            "midia_hash": TOKEN,
+            "midia_expira_em": Coluna("datetime(6)"),
+            "iniciada_em": Coluna("datetime(6)"),
+            "ultima_interacao_em": Coluna("datetime(6)"),
+            "encerrada_em": Coluna("datetime(6)", nula=True),
+            "ultima_sequencia": Coluna("int", padrao="0"),
+            "ultima_posicao_ms": INTEIRO,
+        },
+        unicas=("chave_inicio",),
+        referencias={"id_cliente": "cliente", "id_filme": "filme", "id_pais": "pais"},
+        checks=("ultima_sequencia >= 0", "ultima_posicao_ms >= 0"),
+    ),
+    "progresso_reproducao": Tabela(
+        {
+            "id_cliente": INTEIRO,
+            "id_filme": INTEIRO,
+            "id_reproducao": INTEIRO,
+            "posicao_ms": INTEIRO,
+        },
+        primaria=("id_cliente", "id_filme"),
+        referencias={"id_cliente": "cliente", "id_filme": "filme", "id_reproducao": "reproducao"},
+        checks=("posicao_ms >= 0",),
+    ),
+}
+
 HISTORICO = "migracao_esquema"
 COLUNAS_HISTORICO = Tabela(
     {

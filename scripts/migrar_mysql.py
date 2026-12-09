@@ -11,7 +11,7 @@ import re
 
 import mysql.connector
 
-from .esquema_mysql import ASSINATURAS, BASE, CONTAS, COLUNAS_HISTORICO, CRIAR_HISTORICO, HISTORICO
+from .esquema_mysql import ASSINATURAS, BASE, CONTAS, COLUNAS_HISTORICO, CRIAR_HISTORICO, HISTORICO, REPRODUCAO
 
 
 class ErroMigracao(RuntimeError):
@@ -23,6 +23,7 @@ VERSOES = (
     (0, SQL / "criacao.sql", BASE),
     (1, SQL / "migracoes" / "001_contas.sql", CONTAS),
     (2, SQL / "migracoes" / "002_vigencia_assinaturas.sql", ASSINATURAS),
+    (3, SQL / "migracoes" / "003_reproducao.sql", REPRODUCAO),
 )
 
 

@@ -6,7 +6,7 @@ import unittest
 import mysql.connector
 
 from mysql_isolado import banco_isolado, consultar, executar, integracao_habilitada
-from scripts.esquema_mysql import BASE, CONTAS, HISTORICO
+from scripts.esquema_mysql import BASE, CONTAS, HISTORICO, REPRODUCAO
 from scripts.migrar_mysql import ErroMigracao, SQL, ler_comandos, migrar
 
 
@@ -54,12 +54,12 @@ class MigracoesMySQL(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             resultados = list(executor.map(lambda _: executar_migracoes(), range(2)))
         self.assertCountEqual(resultados, [
-            {0: "aplicada", 1: "aplicada", 2: "aplicada"},
-            {0: "verificada", 1: "verificada", 2: "verificada"},
+            {0: "aplicada", 1: "aplicada", 2: "aplicada", 3: "aplicada"},
+            {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada"},
         ])
-        self.assertEqual(tabelas(self.conexao), BASE.keys() | CONTAS.keys() | {HISTORICO})
+        self.assertEqual(tabelas(self.conexao), BASE.keys() | CONTAS.keys() | REPRODUCAO.keys() | {HISTORICO})
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada"})
+        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada"})
 
     def test_base_existente_preserva_dados_ids_e_clientes_sinteticos(self):
         executar(self.conexao, *DDL_BASE)
@@ -72,7 +72,7 @@ class MigracoesMySQL(unittest.TestCase):
         outras_tabelas = BASE.keys() - {"assinatura"}
         antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in outras_tabelas}
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "aplicada", 2: "aplicada"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "aplicada", 2: "aplicada", 3: "aplicada"})
         self.assertEqual(
             {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in outras_tabelas},
             antes,
@@ -95,17 +95,17 @@ class MigracoesMySQL(unittest.TestCase):
         )
         antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in CONTAS}
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "aplicada"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "aplicada", 3: "aplicada"})
         self.assertEqual(
             {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in CONTAS},
             antes,
         )
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada"})
+        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada"})
 
     def test_reconhece_vigencia_precisa_sem_historico(self):
         executar(self.conexao, *DDL_BASE, *DDL_CONTAS, *DDL_ASSINATURAS)
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "reconhecida"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "reconhecida", 3: "aplicada"})
 
     def test_recusa_alteracao_parcial_da_vigencia(self):
         executar(self.conexao, *DDL_BASE, *DDL_CONTAS, """
