@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -39,7 +41,7 @@ class ReproducaoMySQL(unittest.TestCase):
         executar(
             self.conexao,
             "INSERT INTO pais VALUES (1, 'BR', 'Brasil'), (2, 'PT', 'Portugal')",
-            "INSERT INTO plano VALUES (1, 'Básico', 19.90, 1, 'SD')",
+            "INSERT INTO plano VALUES (1, 'Básico', 19.90, 1, 'SD'), (2, 'Padrão', 29.90, 2, 'HD')",
             """
             INSERT INTO filme VALUES
             (1, 'Filme A', 0, 'Português', 'Estúdio', 100, 'Sinopse', 2025),
@@ -48,25 +50,28 @@ class ReproducaoMySQL(unittest.TestCase):
             "INSERT INTO filme_pais VALUES (1, 1), (2, 1), (2, 2)",
         )
 
-    def _conta(self, pais=1, *, assinar=True, email="demo-reproducao@exemplo.invalid"):
+    def _conta(self, pais=1, *, assinar=True, plano=1, email="demo-reproducao@exemplo.invalid"):
         cadastro = self.http.post("/api/cadastro", json={**CADASTRO, "id_pais": pais, "email": email})
         self.assertEqual(cadastro.status_code, 201, cadastro.text)
-        login = self.http.post("/api/login", json={**CREDENCIAIS, "email": email})
-        self.assertEqual(login.status_code, 200, login.text)
-        conta = bearer(login.json()["token"])
+        conta = self._login(email)
         if assinar:
-            escolha = self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1})
+            escolha = self.http.put("/api/assinaturas", headers=conta, json={"id_plano": plano})
             self.assertEqual(escolha.status_code, 200, escolha.text)
         return conta
+
+    def _login(self, email="demo-reproducao@exemplo.invalid"):
+        login = self.http.post("/api/login", json={**CREDENCIAIS, "email": email})
+        self.assertEqual(login.status_code, 200, login.text)
+        return bearer(login.json()["token"])
 
     def _inicio(self, conta, tentativa=None):
         result = self.http.post(INICIO, headers=conta, json={"tentativa": tentativa or str(uuid4())})
         self.assertEqual(result.status_code, 200, result.text)
         return result
 
-    def _atualizar(self, conta, sessao, sequencia, posicao, evento="progresso", status=204):
+    def _atualizar(self, conta, sessao, sequencia, posicao, evento="progresso", status=204, qualidade="SD"):
         resposta = self.http.put(f"/api/reproducoes/{sessao}/progresso", headers=conta, json={
-            "sequencia": sequencia, "posicao_ms": posicao, "evento": evento,
+            "sequencia": sequencia, "posicao_ms": posicao, "evento": evento, "qualidade": qualidade,
         })
         self.assertEqual(resposta.status_code, status, resposta.text)
 
@@ -85,7 +90,7 @@ class ReproducaoMySQL(unittest.TestCase):
         self.assertIs(self.http.get("/api/filmes/2").json()["midia_demo"], False)
 
     def test_midia_privada_com_range_e_cookie_limitado(self):
-        conta = self._conta()
+        conta = self._conta(plano=2)
         sessao = self._inicio(conta)
         dados = sessao.json()
         url = dados["midia_url"]
@@ -149,7 +154,7 @@ class ReproducaoMySQL(unittest.TestCase):
         self.assertEqual(consultar(self.conexao, "SELECT id_pais, ultima_sequencia FROM reproducao"), [(1, 0)])
 
     def test_progresso_ordem_retrocesso_retomada_e_encerramento(self):
-        conta = self._conta()
+        conta = self._conta(plano=2)
         outra_conta = self._conta(email="outra@exemplo.invalid")
         tentativa = str(uuid4())
         primeira = self._inicio(conta, tentativa).json()
@@ -180,3 +185,149 @@ class ReproducaoMySQL(unittest.TestCase):
             SELECT ultima_sequencia, ultima_posicao_ms, encerrada_em IS NOT NULL
             FROM reproducao ORDER BY id LIMIT 3
         """), [(4, 20_000, 1), (2, 12_800, 1), (1, 30_000, 1)])
+
+    def test_aberturas_concorrentes_e_uuid_repetido_respeitam_slot_unico(self):
+        conta = self._conta()
+        inicio = Barrier(2, timeout=10)
+        chaves = [str(uuid4()), str(uuid4())]
+
+        def abrir(chave):
+            with self.test_client(self.app) as outro:
+                inicio.wait()
+                return chave, outro.post(INICIO, headers=conta, json={"tentativa": chave})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            respostas = list(pool.map(abrir, chaves))
+        self.assertCountEqual([r.status_code for _, r in respostas], [200, 409])
+        chave, sucesso = next((c, r) for c, r in respostas if r.status_code == 200)
+        bloqueada = next(r for _, r in respostas if r.status_code == 409)
+        self.assertEqual(bloqueada.json()["detail"]["codigo"], "limite_reproducoes")
+        repetida = self._inicio(conta, chave)
+        self.assertEqual(repetida.json()["id"], sucesso.json()["id"])
+        self.assertEqual(repetida.headers["set-cookie"], sucesso.headers["set-cookie"])
+        self.assertEqual(consultar(self.conexao, "SELECT COUNT(*) FROM reproducao"), [(1,)])
+        self._atualizar(conta, sucesso.json()["id"], 1, 10_000, "encerrar")
+        self.assertEqual(self._inicio(conta).json()["posicao_ms"], 10_000)
+
+    def test_inatividade_e_revogacao_liberam_slot_sem_apagar_progresso(self):
+        primeira_conta = self._conta()
+        segunda_conta = self._login()
+        chave = str(uuid4())
+        primeira_sessao = self._inicio(primeira_conta, chave).json()
+        self._atualizar(primeira_conta, primeira_sessao["id"], 1, 4_000)
+        executar(self.conexao, "UPDATE reproducao SET ultima_interacao_em = UTC_TIMESTAMP(6) - INTERVAL 60 SECOND")
+        expirada = self.http.get(primeira_sessao["midia_url"])
+        self.assertEqual(expirada.status_code, 409)
+        self.assertEqual(expirada.json()["detail"]["codigo"], "reproducao_inativa")
+        ocupada = self._inicio(segunda_conta).json()
+        tentativa = self.http.post(INICIO, headers=primeira_conta, json={"tentativa": chave})
+        self.assertEqual(tentativa.json()["detail"]["codigo"], "limite_reproducoes")
+        self._atualizar(segunda_conta, ocupada["id"], 1, 4_000, "encerrar")
+        reaberta = self._inicio(primeira_conta, chave).json()
+        self.assertEqual(reaberta["id"], primeira_sessao["id"])
+        self.assertEqual(reaberta["posicao_ms"], 4_000)
+        self.assertEqual(self.http.post("/api/logout", headers=primeira_conta).status_code, 204)
+        outra = self._inicio(segunda_conta).json()
+        self.assertEqual(outra["posicao_ms"], 4_000)
+        self.assertEqual(self.http.get(primeira_sessao["midia_url"]).status_code, 401)
+
+    def test_downgrade_mantem_slot_mais_antigo_e_revalida_qualidade(self):
+        conta = self._conta(plano=2)
+        primeira = self._inicio(conta).json()
+        segunda = self._inicio(conta).json()
+        self.assertEqual(primeira["qualidades"], ["SD", "HD"])
+        hd = f'{primeira["midia_url"]}?qualidade=HD'
+        variante = ASSET.with_name("trama-demo-hd.mp4")
+        inicio = self.http.get(hd, headers={"Range": "bytes=0-255"})
+        self.assertEqual(inicio.status_code, 206)
+        self.assertEqual(inicio.content, variante.read_bytes()[:256])
+        self.assertEqual(self.http.get(f'{primeira["midia_url"]}?qualidade=4K').status_code, 422)
+
+        self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1}).status_code, 200)
+        self.assertEqual(self.http.head(hd).status_code, 403)
+        self.assertEqual(self.http.head(primeira["midia_url"]).status_code, 200)
+        self.assertEqual(self.http.head(segunda["midia_url"]).status_code, 409)
+        self._atualizar(conta, primeira["id"], 1, 2_000, status=403, qualidade="HD")
+        self._atualizar(conta, segunda["id"], 1, 3_000, status=409)
+        self._atualizar(conta, primeira["id"], 1, 0, "encerrar")
+        self.assertEqual(self.http.head(segunda["midia_url"]).status_code, 200)
+        self._atualizar(conta, segunda["id"], 1, 2_000)
+        self._atualizar(conta, segunda["id"], 2, 3_000, "encerrar")
+        outra = self._inicio(conta).json()
+        self.assertEqual(outra["qualidades"], ["SD"])
+        self.assertEqual(outra["posicao_ms"], 3_000)
+
+    def test_downgrade_preserva_marcador_do_player_que_manteve_o_slot(self):
+        for com_progresso in (True, False):
+            with self.subTest(com_progresso=com_progresso):
+                conta = self._conta(plano=2, email=f"reduziu-{com_progresso}@exemplo.invalid")
+                antiga = self._inicio(conta).json()["id"]
+                recente = self._inicio(conta).json()["id"]
+                self._atualizar(conta, antiga, 1, 6_000)
+                self._atualizar(conta, recente, 1, 9_000)
+                self.assertEqual(consultar(self.conexao, """
+                    SELECT posicao_ms FROM progresso_reproducao WHERE id_reproducao = %s
+                """, (recente,)), [(9_000,)])
+
+                self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1}).status_code, 200)
+                self._atualizar(conta, recente, 2, 10_000, status=409)
+                if com_progresso:
+                    self._atualizar(conta, antiga, 2, 18_000)
+                    self._atualizar(conta, antiga, 1, 5_000)
+                    self.assertEqual(consultar(self.conexao, """
+                        SELECT posicao_ms FROM progresso_reproducao WHERE id_reproducao = %s
+                    """, (antiga,)), [(18_000,)])
+                self._atualizar(conta, antiga, 3, 18_750, "encerrar")
+                self._atualizar(conta, recente, 2, 9_000, "encerrar")
+                self.assertEqual(self._inicio(conta).json()["posicao_ms"], 18_750)
+
+    def test_downgrade_transfere_marcador_quando_player_excedente_fecha_primeiro(self):
+        conta = self._conta(plano=2)
+        antiga = self._inicio(conta).json()["id"]
+        recente = self._inicio(conta).json()["id"]
+        self._atualizar(conta, antiga, 1, 6_000)
+        self._atualizar(conta, recente, 1, 9_000)
+        self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1}).status_code, 200)
+        self._atualizar(conta, recente, 2, 10_000, status=409)
+        self._atualizar(conta, recente, 2, 29_000, "encerrar")
+        self.assertEqual(consultar(self.conexao, """
+            SELECT posicao_ms FROM progresso_reproducao WHERE id_reproducao = %s
+        """, (antiga,)), [(9_000,)])
+        chave = str(uuid4())
+        abertura = self.http.post(INICIO, headers=conta, json={"tentativa": chave})
+        self.assertEqual(abertura.status_code, 409, abertura.text)
+        self._atualizar(conta, antiga, 2, 18_750, "encerrar")
+        nova = self._inicio(conta, chave).json()
+        self.assertEqual(nova["posicao_ms"], 18_750)
+        self._atualizar(conta, recente, 3, 29_000, "encerrar")
+        self.assertEqual(consultar(self.conexao, """
+            SELECT posicao_ms FROM progresso_reproducao WHERE id_reproducao = %s
+        """, (nova["id"],)), [(18_750,)])
+
+    def test_marcador_passa_para_player_ativo_quando_dono_expira_ou_perde_login(self):
+        for motivo in ("inatividade", "logout"):
+            with self.subTest(motivo=motivo):
+                email = f"{motivo}@exemplo.invalid"
+                conta = self._conta(plano=2, email=email)
+                outro_login = self._login(email)
+                ativa = self._inicio(conta).json()["id"]
+                dona = self._inicio(outro_login).json()["id"]
+                self._atualizar(outro_login, dona, 1, 9_000)
+                if motivo == "logout":
+                    self.assertEqual(self.http.post("/api/logout", headers=outro_login).status_code, 204)
+                    self._atualizar(outro_login, dona, 2, 29_000, "encerrar", status=401)
+                else:
+                    executar(self.conexao, f"""
+                        UPDATE reproducao SET ultima_interacao_em = UTC_TIMESTAMP(6) - INTERVAL 60 SECOND
+                        WHERE id = {dona}
+                    """)
+                    self._atualizar(outro_login, dona, 2, 29_000, "encerrar")
+                    self.assertEqual(consultar(self.conexao, """
+                        SELECT ultima_posicao_ms, encerrada_em IS NOT NULL FROM reproducao WHERE id = %s
+                    """, (dona,)), [(9_000, 1)])
+                    self.assertEqual(consultar(self.conexao, """
+                        SELECT posicao_ms FROM progresso_reproducao WHERE id_reproducao = %s
+                    """, (ativa,)), [(9_000,)])
+                self._atualizar(conta, ativa, 1, 18_000)
+                self._atualizar(conta, ativa, 2, 18_750, "encerrar")
+                self.assertEqual(self._inicio(conta).json()["posicao_ms"], 18_750)
