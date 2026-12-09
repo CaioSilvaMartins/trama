@@ -258,12 +258,15 @@ Acrescentar faixas que usem as interações registradas para cada filme. Nas fai
 
 | Faixa | Sinal para seleção e ordenação |
 | --- | --- |
+| Continuar assistindo | Filmes da conta com progresso salvo maior que zero e reprodução ainda incompleta, ordenados pela atividade mais recente |
 | Favoritos da galera | Número de contas distintas que favoritaram cada filme |
 | Mais bem avaliados | Média das notas com um mínimo de avaliações, usando a quantidade de votos como desempate |
 | Vale a pena ver de novo | Para cada conta, filmes já concluídos com sinais de interesse como favorito, nota alta ou nova reprodução |
 | Em alta | Crescimento recente de espectadores distintos com consumo significativo |
 
 As faixas de favoritos e notas dependem da etapa de preferências. Reassistidos e tendências dependem de eventos de reprodução e progresso. Definir janelas de tempo e amostras mínimas com cenários conhecidos antes de expor os rankings. Quando faltarem dados, manter os carrosséis por gênero disponíveis.
+
+O carrossel “Continuar assistindo” ficará na página inicial da conta e só aparece enquanto houver pelo menos um filme incompleto disponível para ela. Selecionar um título abre o player no ponto salvo, sujeito à mesma autorização de reprodução da ficha. Ao concluir o filme, ele sai da faixa. Quando o último filme incompleto sair, a faixa desaparece.
 
 ## Fluxo de commits
 
