@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { HttpError, playbackApi, type EventoReproducao, type Reproducao } from './api';
+import { HttpError, playbackApi, type EventoReproducao, type QualidadeDemo, type Reproducao } from './api';
 
 const SAVE_INTERVAL_MS = 5_000;
 
@@ -22,8 +22,15 @@ type PlaybackSession = {
 type FocusTarget = 'video' | 'action' | 'retry';
 
 function openingError(error: unknown) {
-  if (error instanceof HttpError && error.status === 403) return 'Você precisa de uma assinatura vigente para assistir.';
-  if (error instanceof HttpError && error.status === 404) return 'Vídeo indisponível nesta seleção.';
+  if (error instanceof HttpError) {
+    if (error.code === 'limite_reproducoes') {
+      return 'Seu plano atingiu o limite de reproduções simultâneas. Feche outro player ou aguarde um espaço e tente novamente.';
+    }
+    if (error.code === 'reproducao_inativa') return 'Esta reprodução expirou por inatividade. Reabra o vídeo para continuar.';
+    if (error.code === 'qualidade_do_plano') return 'Seu plano atual não inclui essa qualidade. Reabra o vídeo para continuar.';
+    if (error.status === 403) return 'Você precisa de uma assinatura vigente para assistir.';
+    if (error.status === 404) return 'Vídeo indisponível nesta seleção.';
+  }
   return 'Não foi possível abrir o vídeo. Tente novamente.';
 }
 
@@ -50,6 +57,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
 }) {
   const [state, setState] = useState<PlayerState>({ status: 'idle' });
   const [failed, setFailed] = useState<EventoReproducao>();
+  const [quality, setQuality] = useState<QualidadeDemo>('SD');
   const tentativa = useRef<string>(null);
   const active = useRef<PlaybackSession>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -89,7 +97,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
         if (background || !mounted.current || active.current !== session || session.sequencia !== event.sequencia) return;
         if (error instanceof HttpError && error.status === 401) {
           onExpire(token);
-        } else if (error instanceof HttpError && (error.status === 403 || error.status === 404)) {
+        } else if (error instanceof HttpError && [403, 404, 409].includes(error.status)) {
           transferFocus(video.current, 'action');
           transferFocus(retry.current, 'action');
           setFailed(undefined);
@@ -143,7 +151,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
       try {
         media = await playbackApi.start(movieId, token, tentativa.current);
       } catch (error) {
-        if (!(error instanceof HttpError) || error.status !== 409 || !mounted.current) throw error;
+        if (!(error instanceof HttpError) || error.status !== 409 || error.code || !mounted.current) throw error;
         tentativa.current = crypto.randomUUID();
         media = await playbackApi.start(movieId, token, tentativa.current);
       }
@@ -164,6 +172,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
         lastSentAt: performance.now(),
       };
       transferFocus(action.current, 'video');
+      setQuality('SD');
       setState({ status: 'playing', media });
     } catch (error) {
       if (!mounted.current) return;
@@ -172,15 +181,26 @@ function SignedPlayer({ movieId, token, onExpire }: {
     }
   }
 
-  function remember(player: HTMLVideoElement, immediate: boolean) {
+  function remember(player: HTMLVideoElement, immediate: boolean, playingAgain = false) {
     const session = active.current;
     if (!session?.loaded || session.finalEvent || player.seeking || !Number.isFinite(player.currentTime)) return;
     session.position = Math.min(session.duration, Math.round(player.currentTime * 1000));
     const now = performance.now();
-    if (session.position === session.lastSent || (!immediate && now - session.lastSentAt < SAVE_INTERVAL_MS)) return;
+    if (!playingAgain && (session.position === session.lastSent || (!immediate && now - session.lastSentAt < SAVE_INTERVAL_MS))) return;
     session.lastSent = session.position;
     session.lastSentAt = now;
-    persist(session, { evento: 'progresso', posicao_ms: session.position, sequencia: ++session.sequencia });
+    persist(session, {
+      evento: 'progresso', posicao_ms: session.position, sequencia: ++session.sequencia,
+      ...(quality === 'HD' ? { qualidade: quality } : {}),
+    });
+  }
+
+  function changeQuality(next: QualidadeDemo) {
+    const session = active.current;
+    if (!session || next === quality) return;
+    if (video.current) remember(video.current, true);
+    session.loaded = false;
+    setQuality(next);
   }
 
   function complete() {
@@ -220,11 +240,23 @@ function SignedPlayer({ movieId, token, onExpire }: {
         </button>
       ) : null}
       {state.status === 'playing' ? (
+        <>
+        {state.media.qualidades.length > 1 ? (
+          <label className="playback-quality">
+            Qualidade do vídeo
+            <select value={quality} onChange={(event) => changeQuality(event.target.value as QualidadeDemo)}>
+              {state.media.qualidades.map((option) => (
+                <option key={option} value={option}>{option === 'HD' ? 'HD (720p)' : 'SD (360p)'}</option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <video
+          key={quality}
           ref={video}
           tabIndex={0}
           aria-label="Vídeo demonstrativo do Trama, sem áudio"
-          src={state.media.midia_url}
+          src={quality === 'HD' ? `${state.media.midia_url}?qualidade=HD` : state.media.midia_url}
           controls
           playsInline
           preload="metadata"
@@ -236,6 +268,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
             session.loaded = true;
           }}
           onTimeUpdate={(event) => remember(event.currentTarget, false)}
+          onPlay={(event) => remember(event.currentTarget, true, true)}
           onSeeked={(event) => remember(event.currentTarget, true)}
           onPause={(event) => remember(event.currentTarget, true)}
           onEnded={complete}
@@ -246,6 +279,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
             setState({ status: 'error', message: 'Não foi possível carregar o vídeo. Tente novamente.' });
           }}
         />
+        </>
       ) : null}
       {failed ? (
         <>

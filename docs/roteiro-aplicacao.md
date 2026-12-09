@@ -206,7 +206,7 @@ Definir armazenamento e entrega de mídia; manter no MySQL os metadados e as ref
 
 Autorizar acesso conforme assinatura, disponibilidade por país e qualidade permitida.
 
-Validar interrupções e retomada em navegador. O limite simultâneo de dispositivos, múltiplas qualidades e a integração dos eventos reais às consultas de consumo permanecem pendentes após o clipe demonstrativo.
+O clipe tem variantes SD e HD, protegidas pelo limite de qualidade do plano. O limite simultâneo conta um slot por player da conta. Slots expiram por inatividade ou revogação do login, e reduções no limite dão prioridade às reproduções mais antigas. A integração dos eventos reais às consultas de consumo permanece pendente.
 
 **Critério de conclusão:** Um usuário autorizado consegue assistir, sair e continuar de onde parou, com progresso e histórico coerentes.
 
@@ -274,4 +274,4 @@ O coordenador publica no GitHub cada mudança coerente após revisar o diff e ex
 
 ## Próxima ação
 
-Após a primeira entrega de reprodução, avançar nas variantes de qualidade, no limite simultâneo de dispositivos e na integração com as consultas de consumo. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.
+Após a entrega de reprodução, avançar na integração dos eventos do player com as consultas de consumo e nas operações de administração. Aplicar as migrações no ambiente de desenvolvimento quando for usar o banco principal e validar a entrega de email quando houver um serviço SMTP configurado.

@@ -49,7 +49,7 @@ País e idioma são dados independentes. País também não muda automaticamente
 
 1. Acrescentar `inicio_em` e `fim_em` à disponibilidade por filme e país. Usar UTC e intervalo `[início, término)`. Término ausente representa período aberto. Evitar intervalos sobrepostos para o mesmo filme e país, inclusive em alterações concorrentes.
 2. Registrar a referência à oferta temporal usada na sessão. A referência deve corresponder ao filme e ao país da reprodução.
-3. Aplicar a qualidade do plano e o término da oferta temporal às autorizações de mídia.
+3. Aplicar o término da oferta temporal às autorizações de mídia.
 4. Implementar alteração auditada do país da conta, inicialmente restrita à administração. Preservar o país das sessões anteriores e o plano da conta.
 
 ## Levantamento de dados

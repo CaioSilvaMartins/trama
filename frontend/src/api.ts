@@ -27,7 +27,7 @@ type RequestOptions = {
 };
 
 export class HttpError extends Error {
-  constructor(readonly status: number, readonly field?: string) {
+  constructor(readonly status: number, readonly field?: string, readonly code?: string) {
     super(`HTTP ${status}`);
   }
 }
@@ -47,7 +47,9 @@ async function request(path: string, options: RequestOptions = {}) {
   });
   if (!response.ok) {
     const field = response.status === 422 ? await validationField(response) : undefined;
-    throw new HttpError(response.status, field);
+    const problem = response.status === 403 || response.status === 409 ? await response.json().catch(() => null) : null;
+    const code = problem?.detail?.codigo;
+    throw new HttpError(response.status, field, typeof code === 'string' ? code : undefined);
   }
   return response;
 }
@@ -68,11 +70,19 @@ export async function getJson<T>(path: string, options?: RequestOptions): Promis
 export type RatingSummary = { media: number | null; quantidade: number };
 export type MoviePreferences = { favorito: boolean; nota: number | null };
 
-export type Reproducao = { id: number; midia_url: string; posicao_ms: number; duracao_ms: number };
+export type QualidadeDemo = 'SD' | 'HD';
+export type Reproducao = {
+  id: number;
+  midia_url: string;
+  posicao_ms: number;
+  duracao_ms: number;
+  qualidades: QualidadeDemo[];
+};
 export type EventoReproducao = {
   sequencia: number;
   posicao_ms: number;
   evento: 'progresso' | 'encerrar' | 'concluir';
+  qualidade?: QualidadeDemo;
 };
 
 export const playbackApi = {
