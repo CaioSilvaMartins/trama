@@ -1,24 +1,26 @@
 # Roteiro do Trama
 
-Atualizado em 9 de dezembro de 2026. O Trama é uma aplicação de streaming para portfólio, com React, TypeScript e Vite no frontend, FastAPI no backend e MySQL 8 com migrações versionadas. O objetivo da primeira versão é demonstrar catálogo, conta, preferências, plano, reprodução e administração. Os planos são demonstrativos, sem cobrança. Pagamentos e DRM ficam para uma evolução posterior.
+Atualizado em 10 de dezembro de 2026. O Trama é uma aplicação de streaming para portfólio, com React, TypeScript e Vite no frontend, FastAPI no backend e MySQL 8 com migrações versionadas. O objetivo da primeira versão é demonstrar catálogo, conta, preferências, plano, reprodução e administração. Os planos são demonstrativos, sem cobrança. Pagamentos e DRM ficam para uma evolução posterior.
 
 ## Retomar em outro chat
 
 - Repositório [CaioSilvaMartins/trama](https://github.com/CaioSilvaMartins/trama). Confira `git status --short --branch`, o histórico local e as referências remotas antes de editar. Preserve alterações locais e commits existentes.
-- A `main` contém o player original com retomada e a migração 003. A branch [`codex/limites-qualidade-player`](https://github.com/CaioSilvaMartins/trama/tree/codex/limites-qualidade-player) parte da `main` e contém limite de players simultâneos, SD/HD e a correção de progresso após redução de plano. É a base da próxima implementação enquanto essa entrega aguarda integração à `main`.
-- O último aceite dessa branch cobriu 33 testes React, 10 testes unitários do backend, 36 testes de integração MySQL e o build. O QA verificou duas abas, liberação de vaga e troca SD/HD com posição preservada no Brave. Também reproduziu as duas ordens de fechamento após redução de plano e conferiu a retomada em 18,75 s após a correção. Esses resultados são o registro da entrega anterior.
+- A `main` contém a migração 003 e o player com retomada, limite de reproduções simultâneas, variantes SD e HD e a correção de progresso após redução de plano. A entrega 4K está na branch `codex/player-4k`, criada a partir do merge dessa entrega na `main`. [Pull request #5](https://github.com/CaioSilvaMartins/trama/pull/5)
+- O aceite da entrega de limites e SD/HD cobriu 33 testes React, 10 testes unitários do backend, 36 testes de integração MySQL e o build. O QA verificou duas abas, liberação de vaga e troca SD/HD com posição preservada no Brave. Também reproduziu as duas ordens de fechamento após redução de plano e conferiu a retomada em 18,75 s após a correção.
 - A migração até 003 foi validada em MySQL descartável. A última situação registrada deixa a aplicação das migrações na base principal e o envio por SMTP real pendentes. O projeto também está pendente de publicação em um ambiente público.
 
-## Próxima tarefa — 4K no player
+## 4K no player
 
-Adicionar ao clipe demonstrativo de 30 segundos uma variante 4K nativa de 3840 × 2160. O player já tem versões SD e HD. A carga é demonstrativa e vincula um único clipe a um filme para testar o fluxo.
+O clipe demonstrativo de 30 segundos tem versões SD, HD e 4K, renderizada em 3840 × 2160. A carga vincula um único clipe a um filme para testar o fluxo. A [documentação de reprodução](../README.md#reprodução-demonstrativa-e-progresso) descreve a disponibilidade por plano e a renderização da variante 4K.
 
 ### Critérios de aceite
 
 1. O plano Premium desta carga oferece 4K quando o arquivo estiver disponível. Básico e Padrão mantêm as opções atuais conforme o plano. Se o arquivo 4K faltar, SD e HD disponíveis continuam funcionando.
 2. O backend valida a qualidade em requisições diretas de mídia, inclusive em pedidos de intervalos de bytes e após uma troca de plano. Continuam valendo sessão válida, assinatura vigente, país da conta e limite simultâneo.
-3. Trocar para 4K ou voltar para SD/HD preserva a posição, a sessão e a vaga do player. Sair e voltar à ficha continua retomando o ponto salvo.
+3. Trocar para 4K ou voltar para SD/HD preserva a posição, o estado de reprodução, a sessão e a vaga do player. Sair e voltar à ficha continua retomando o ponto salvo.
 4. O QA confere a resolução do arquivo, a seleção pelo teclado, os casos de acesso negado e a troca de qualidade com o clipe rodando em navegador. Os testes anteriores de progresso, concorrência e redução de plano continuam passando.
+
+O aceite de 4K cobriu 34 testes React, 10 testes unitários do backend, 38 testes em MySQL descartável e o build. O QA confirmou em Chromium a seleção por teclado com o vídeo em reprodução, o mesmo slot após trocar de qualidade, a retomada da posição, as opções de cada plano e a redução de Premium para Padrão em duas abas. O seletor manteve o foco visível em uma tela de 360 px.
 
 Pontos de entrada para a tarefa: [API de reprodução](../backend/playback.py), [componente do player](../frontend/src/Playback.tsx), [cliente HTTP](../frontend/src/api.ts), [testes de reprodução no MySQL](../tests/integracao/test_reproducao_mysql.py) e [testes React](../frontend/src/App.test.tsx). Use os clipes originais em `media/` como referência de duração e conteúdo.
 
@@ -31,7 +33,7 @@ Pontos de entrada para a tarefa: [API de reprodução](../backend/playback.py), 
 | 3. Contas | Cadastro, login, logout, conta e recuperação. Sessões bearer revogáveis e perfil cliente por padrão. Recuperação verificada com transporte simulado. |
 | 4. Preferências | Favoritos, coleção pessoal, notas de 1 a 5 e média pública. Uma associação de cada tipo por conta e filme. |
 | 5. Assinaturas | Contratação, troca, cancelamento e histórico em Minha conta. Operações imediatas em UTC. |
-| 6. Reprodução | Clipe original protegido por assinatura e país, retomada, slots por plano e variantes SD/HD. 4K e integração dos eventos reais às estatísticas ainda estão previstos. |
+| 6. Reprodução | Clipe original protegido por assinatura e país, retomada, slots por plano e variantes SD, HD e 4K. Integração dos eventos reais às estatísticas prevista. |
 
 ## Decisões que orientam as próximas mudanças
 
@@ -60,12 +62,15 @@ Use somente os subagentes **Dev** e **QA**, ambos `gpt-6.2-sol` com esforço `me
 
 Use as skills pertinentes ao trabalho quando estiverem disponíveis no ambiente, como `vercel-react-best-practices` para React, `web-design-guidelines` para auditoria visual, `systematic-debugging` para falhas e `verification-before-completion` para o aceite. A disponibilidade de skills locais depende do computador.
 
-## Depois do 4K
+## Próxima tarefa — Continuar assistindo
 
-1. **Continuar assistindo.** Mostrar a faixa só para quem tem pelo menos um filme disponível com progresso salvo maior que zero e reprodução incompleta. Ordenar pelos mais recentes. O cartão abre o player na posição salva e a faixa desaparece depois que o último filme for concluído.
-2. **Etapa 7 — Administração e indicadores.** Criar acesso administrativo para gerenciar filmes, gêneros, capas, vídeos e disponibilidade por país. Validar uploads, registrar alterações e ligar os eventos reais de reprodução aos indicadores de consumo.
-3. **Etapa 8 — Verificação integrada.** Conferir conta, catálogo, autorização, histórico, player e administração juntos. Validar concorrência, falhas, teclado, telas menores, consultas e credenciais. Validar também a entrega real de recuperação por email.
-4. **Etapa 9 — Publicação.** Configurar hospedagem, HTTPS, segredos, migrações, testes automáticos, logs e backups com restauração verificada. Preparar uma conta demonstrativa limitada, imagens e vídeo de apresentação para o portfólio.
+Mostrar a faixa só para quem tem pelo menos um filme disponível com progresso salvo maior que zero e reprodução incompleta. Ordenar pelos mais recentes. O cartão abre o player na posição salva e a faixa desaparece depois que o último filme for concluído.
+
+## Etapas posteriores
+
+1. **Etapa 7 — Administração e indicadores.** Criar acesso administrativo para gerenciar filmes, gêneros, capas, vídeos e disponibilidade por país. Validar uploads, registrar alterações e ligar os eventos reais de reprodução aos indicadores de consumo.
+2. **Etapa 8 — Verificação integrada.** Conferir conta, catálogo, autorização, histórico, player e administração juntos. Validar concorrência, falhas, teclado, telas menores, consultas e credenciais. Validar também a entrega real de recuperação por email.
+3. **Etapa 9 — Publicação.** Configurar hospedagem, HTTPS, segredos, migrações, testes automáticos, logs e backups com restauração verificada. Preparar uma conta demonstrativa limitada, imagens e vídeo de apresentação para o portfólio.
 
 ### Outros carrosséis futuros
 

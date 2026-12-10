@@ -128,7 +128,7 @@ Todas as operações de assinatura usam o token bearer para identificar a conta.
 
 ### Reprodução demonstrativa e progresso
 
-A migração 003 cria as tabelas `reproducao` e `progresso_reproducao`. O clipe original do Trama tem 30 segundos e é silencioso. As versões MP4 H.264 ficam em `media/trama-demo.mp4` (SD, 360p) e `media/trama-demo-hd.mp4` (HD, 720p). A ficha do filme vinculado exibe **Vídeo demonstrativo**. A reprodução exige sessão de conta válida, assinatura vigente e disponibilidade do filme no país da conta.
+A migração 003 cria as tabelas `reproducao` e `progresso_reproducao`. O clipe original do Trama tem 30 segundos e é silencioso. As versões MP4 H.264 ficam em `media/trama-demo.mp4` (SD, 360p), `media/trama-demo-hd.mp4` (HD, 720p) e `media/trama-demo-4k.mp4` (4K, 3840 × 2160). A ficha do filme vinculado exibe **Vídeo demonstrativo**. A reprodução exige sessão de conta válida, assinatura vigente e disponibilidade do filme no país da conta.
 
 Na carga padrão, configure `TRAMA_DEMO_FILM_ID=5` no processo da API para vincular o clipe a **O Jardim das Estrelas**. O filme está disponível no Brasil nessa carga. Em outra base, confira o ID com `SELECT id FROM filme WHERE titulo = 'O Jardim das Estrelas';` e use uma conta de um país onde o filme esteja disponível. Sem a variável, o clipe fica sem vínculo. Se a pasta de mídia for diferente, indique o diretório em `TRAMA_MEDIA_ROOT`, mantendo os nomes dos arquivos.
 
@@ -141,14 +141,40 @@ $env:TRAMA_DEMO_FILM_ID = '5'
 Sirva a interface e `/api` pela mesma origem. Em hospedagem HTTPS com TLS terminado no proxy, configure `TRAMA_MEDIA_SECURE=1` na API para marcar o cookie de mídia como `Secure`.
 
 - `POST /api/filmes/{id}/reproducoes` recebe token bearer e `tentativa` UUID v4. Retorna o ID, a URL relativa, a posição e a duração em milissegundos e as qualidades permitidas. Repetir a tentativa mantém o ID e o slot ativo, ou volta a ocupar uma vaga após inatividade.
-- `GET` e `HEAD /api/reproducoes/{id}/midia` exigem o cookie HttpOnly e revalidam sessão, assinatura, disponibilidade, slot e qualidade. A URL usa SD por padrão. O parâmetro `qualidade=HD` solicita a variante HD. O cookie expira em dez minutos e fica vinculado ao caminho da mídia. A entrega aceita um intervalo de bytes e usa `Cache-Control: no-store`.
+- `GET` e `HEAD /api/reproducoes/{id}/midia` exigem o cookie HttpOnly e revalidam sessão, assinatura, disponibilidade, slot e qualidade, inclusive com o cabeçalho `Range`. A URL usa SD por padrão e aceita `qualidade=HD` ou `qualidade=4K`. A API devolve `403` para qualidade fora do plano e `503` quando o arquivo de uma qualidade autorizada está ausente. O cookie expira em dez minutos e fica vinculado ao caminho da mídia. A entrega aceita um intervalo de bytes e usa `Cache-Control: private, no-store`.
 - `PUT /api/reproducoes/{id}/progresso` recebe o bearer original, `sequencia`, `posicao_ms`, `evento` (`progresso`, `encerrar` ou `concluir`) e `qualidade` opcional. Eventos repetidos ou anteriores são ignorados. Uma posição menor é válida quando a sequência avança.
 
 Cada player ocupa um slot da conta. O limite é a quantidade de dispositivos do plano vigente. Abrir o vídeo, retomar a reprodução e gravar progresso registram atividade. Um slot fica disponível ao encerrar, concluir, revogar a sessão de login ou completar 60 segundos sem atividade. Após reduzir o plano, os slots válidos mais antigos têm prioridade. Quando o limite é atingido, a API responde `409` e o player orienta a liberar uma vaga.
 
-O player começa em SD. Planos que permitem HD, Full HD ou 4K podem selecionar a variante HD quando o arquivo está disponível. A troca mantém a posição e usa o mesmo slot. Uma redução de plano também é aplicada às próximas requisições de mídia e progresso. Vídeo já entregue ao navegador pode permanecer em seu buffer.
+O player começa em SD. Na carga padrão, Básico oferece SD, Padrão oferece até HD e Premium até 4K. O seletor mostra as variantes permitidas cujos arquivos estão disponíveis. Se faltar o arquivo 4K, Premium continua com SD e HD disponíveis. A troca mantém a posição, o estado de reprodução, a sessão e o slot. Uma redução de plano também é aplicada às próximas requisições de mídia e progresso. Vídeo já entregue ao navegador pode permanecer em seu buffer.
 
 O player salva periodicamente, ao pausar e após saltar para outra posição. A reprodução mais recente mantém o marcador enquanto tem um slot válido. Se a dona encerra sem slot, o ponto salvo passa para a sessão elegível mais recente do mesmo filme, quando houver. Se a dona salvou o ponto ao encerrar, outra sessão precisa enviar progresso autorizado antes de substituí-lo. A conclusão volta o marcador para o começo. O encerramento ao fechar a página depende de o último evento chegar à API. A integração com as consultas acadêmicas de consumo permanece pendente.
+
+<details>
+<summary>Como renderizar o clipe em 4K</summary>
+
+O FFmpeg gera os quadros diretamente em 3840 × 2160 a 24 fps. O gradiente usa os pontos da versão HD nas coordenadas do quadro 4K, com a mesma rotação e as mesmas cartelas. O exemplo usa o FFmpeg com `gradients`, `drawtext` e `libx264` e as fontes Georgia e Segoe UI do Windows.
+
+```powershell
+$saida = Join-Path $env:TEMP 'trama-demo-4k-recriado.mp4'
+$origem = 'gradients=s=3840x2160:r=24:d=30:c0=0x243524:c1=0x111310:c2=0x415130:n=3:type=radial:speed=0.12:x0=3465:y0=843:x1=945:y1=1161'
+$cartelas = @(
+    'drawbox=x=228:y=240:w=3384:h=1680:color=0x879574@0.55:t=12'
+    "drawtext=fontfile=georgia.ttf:text='Trama':fontsize=420:fontcolor=0xe8ebd8:x=(w-tw)/2:y=582"
+    "drawtext=fontfile=segoeui.ttf:text='Vídeo de demonstração':fontsize=108:fontcolor=0xd2dba3:x=(w-tw)/2:y=1152"
+    "drawtext=fontfile=segoeui.ttf:text='01   ABERTURA':fontsize=78:fontcolor=0xd2dba3:x=(w-tw)/2:y=1548:enable='lt(t,10)'"
+    "drawtext=fontfile=segoeui.ttf:text='02   CONTINUAÇÃO':fontsize=78:fontcolor=0xd2dba3:x=(w-tw)/2:y=1548:enable='between(t,10,19.999)'"
+    "drawtext=fontfile=segoeui.ttf:text='03   ENCERRAMENTO':fontsize=78:fontcolor=0xd2dba3:x=(w-tw)/2:y=1548:enable='gte(t,20)'"
+) -join ','
+Push-Location "$env:SystemRoot/Fonts"
+try {
+    ffmpeg -n -f lavfi -i $origem -vf $cartelas -an -c:v libx264 -preset fast -pix_fmt yuv420p -g 24 -crf 23 -movflags +faststart $saida
+} finally {
+    Pop-Location
+}
+```
+
+</details>
 
 ## Contas e migrações
 

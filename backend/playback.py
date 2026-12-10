@@ -24,8 +24,14 @@ PASTA_PADRAO = Path(__file__).resolve().parents[1] / "media"
 DURACAO_DEMO_MS = 30_000
 SEGUNDOS_CREDENCIAL = 600
 SEGUNDOS_INATIVIDADE = 60
-QualidadeDemo = Literal["SD", "HD"]
-ARQUIVOS = {"SD": "trama-demo.mp4", "HD": "trama-demo-hd.mp4"}
+QualidadeDemo = Literal["SD", "HD", "4K"]
+ARQUIVOS = {"SD": "trama-demo.mp4", "HD": "trama-demo-hd.mp4", "4K": "trama-demo-4k.mp4"}
+QUALIDADES_POR_LIMITE = {
+    "SD": ("SD",),
+    "HD": ("SD", "HD"),
+    "FULL_HD": ("SD", "HD"),
+    "4K": ("SD", "HD", "4K"),
+}
 COOKIE_MIDIA = "trama_midia"
 PRIVADO = {"Cache-Control": "private, no-store"}
 INTERVALO_BYTES = re.compile(r"bytes=([0-9]*)-([0-9]*)", re.IGNORECASE)
@@ -126,7 +132,7 @@ def _credencial_midia(bearer_token, chave):
 
 
 def _qualidade_permitida(plano, qualidade):
-    return qualidade == "SD" or plano["qualidade_maxima"] in ("HD", "FULL_HD", "4K")
+    return qualidade in QUALIDADES_POR_LIMITE.get(plano["qualidade_maxima"], ("SD",))
 
 
 def _exigir_qualidade(plano, qualidade):
@@ -239,11 +245,12 @@ def iniciar_reproducao(
         agora = _agora_utc(cur)
         _exigir_acesso(cur, cliente_id, acesso_hash, agora)
         plano = _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora)
-        if _arquivo_demo("SD") is None:
+        qualidades = [
+            qualidade for qualidade in ARQUIVOS
+            if _qualidade_permitida(plano, qualidade) and _arquivo_demo(qualidade) is not None
+        ]
+        if "SD" not in qualidades:
             raise _midia_indisponivel()
-        qualidades = ["SD"]
-        if _qualidade_permitida(plano, "HD") and _arquivo_demo("HD") is not None:
-            qualidades.append("HD")
 
         cur.execute("""
             SELECT id_reproducao, posicao_ms FROM progresso_reproducao

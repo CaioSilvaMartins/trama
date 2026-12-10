@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Barrier
 import unittest
 from unittest.mock import patch
@@ -41,7 +42,10 @@ class ReproducaoMySQL(unittest.TestCase):
         executar(
             self.conexao,
             "INSERT INTO pais VALUES (1, 'BR', 'Brasil'), (2, 'PT', 'Portugal')",
-            "INSERT INTO plano VALUES (1, 'Básico', 19.90, 1, 'SD'), (2, 'Padrão', 29.90, 2, 'HD')",
+            """
+            INSERT INTO plano VALUES
+            (1, 'Básico', 19.90, 1, 'SD'), (2, 'Padrão', 29.90, 2, 'HD'), (3, 'Premium', 49.90, 4, '4K')
+            """,
             """
             INSERT INTO filme VALUES
             (1, 'Filme A', 0, 'Português', 'Estúdio', 100, 'Sinopse', 2025),
@@ -241,7 +245,7 @@ class ReproducaoMySQL(unittest.TestCase):
         inicio = self.http.get(hd, headers={"Range": "bytes=0-255"})
         self.assertEqual(inicio.status_code, 206)
         self.assertEqual(inicio.content, variante.read_bytes()[:256])
-        self.assertEqual(self.http.get(f'{primeira["midia_url"]}?qualidade=4K').status_code, 422)
+        self.assertEqual(self.http.get(f'{primeira["midia_url"]}?qualidade=4K').status_code, 403)
 
         self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1}).status_code, 200)
         self.assertEqual(self.http.head(hd).status_code, 403)
@@ -256,6 +260,71 @@ class ReproducaoMySQL(unittest.TestCase):
         outra = self._inicio(conta).json()
         self.assertEqual(outra["qualidades"], ["SD"])
         self.assertEqual(outra["posicao_ms"], 3_000)
+
+    def test_premium_entrega_4k_por_range_e_revalida_plano_sessao_pais_e_slot(self):
+        conta = self._conta(plano=3)
+        primeira = self._inicio(conta).json()
+        self._inicio(conta)
+        excedente = self._inicio(conta).json()
+        self.assertEqual(primeira["qualidades"], ["SD", "HD", "4K"])
+        url = primeira["midia_url"]
+        ultra_hd = f"{url}?qualidade=4K"
+        intervalo = {"Range": "bytes=10-19"}
+        variante = ASSET.with_name("trama-demo-4k.mp4")
+        with variante.open("rb") as arquivo:
+            arquivo.seek(10)
+            trecho = arquivo.read(10)
+
+        with self.test_client(self.app) as sem_cookie:
+            self.assertEqual(sem_cookie.get(ultra_hd, headers=intervalo).status_code, 401)
+        resposta = self.http.get(ultra_hd, headers=intervalo)
+        tamanho = variante.stat().st_size
+        self.assertEqual(resposta.status_code, 206)
+        self.assertEqual(resposta.headers["content-range"], f"bytes 10-19/{tamanho}")
+        self.assertEqual(resposta.headers["cache-control"], "private, no-store")
+        self.assertEqual(resposta.content, trecho)
+        cabecalho = self.http.head(ultra_hd)
+        self.assertEqual(cabecalho.status_code, 200)
+        self.assertEqual(cabecalho.headers["content-length"], str(tamanho))
+        self.assertEqual(cabecalho.content, b"")
+        self._atualizar(conta, primeira["id"], 1, 12_500, qualidade="4K")
+
+        executar(self.conexao, "UPDATE cliente SET id_pais = 2")
+        self.assertEqual(self.http.get(ultra_hd, headers=intervalo).status_code, 404)
+        executar(self.conexao, "UPDATE cliente SET id_pais = 1")
+        self.assertEqual(self.http.delete("/api/assinaturas", headers=conta).status_code, 200)
+        self.assertEqual(self.http.get(ultra_hd, headers=intervalo).status_code, 403)
+        self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 2}).status_code, 200)
+        negada = self.http.get(ultra_hd, headers=intervalo)
+        self.assertEqual(negada.status_code, 403)
+        self.assertEqual(negada.json()["detail"]["codigo"], "qualidade_do_plano")
+        self.assertNotIn("content-range", negada.headers)
+        self.assertEqual(self.http.head(ultra_hd).status_code, 403)
+        self.assertEqual(self.http.get(f'{excedente["midia_url"]}?qualidade=4K', headers=intervalo).status_code, 409)
+        self.assertEqual(self.http.get(f"{url}?qualidade=HD", headers=intervalo).status_code, 206)
+        self._atualizar(conta, primeira["id"], 2, 16_000, status=403, qualidade="4K")
+        self._atualizar(conta, primeira["id"], 2, 13_500, qualidade="HD")
+        self._atualizar(conta, excedente["id"], 1, 29_000, "encerrar", qualidade="4K")
+        self._atualizar(conta, primeira["id"], 3, 14_250, "encerrar", qualidade="HD")
+        retomada = self._inicio(conta).json()
+        self.assertEqual(retomada["qualidades"], ["SD", "HD"])
+        self.assertEqual(retomada["posicao_ms"], 14_250)
+
+    def test_premium_sem_arquivo_4k_continua_com_sd_e_hd(self):
+        conta = self._conta(plano=3)
+        tentativa = str(uuid4())
+        sessao = self._inicio(conta, tentativa).json()
+        with TemporaryDirectory() as pasta, patch.dict(os.environ, {"TRAMA_MEDIA_ROOT": pasta}):
+            for arquivo in (ASSET, ASSET.with_name("trama-demo-hd.mp4")):
+                (Path(pasta) / arquivo.name).write_bytes(arquivo.read_bytes())
+            repetida = self._inicio(conta, tentativa).json()
+            self.assertEqual(repetida["id"], sessao["id"])
+            self.assertEqual(repetida["qualidades"], ["SD", "HD"])
+            url = repetida["midia_url"]
+            intervalo = {"Range": "bytes=0-15"}
+            self.assertEqual(self.http.get(f"{url}?qualidade=4K", headers=intervalo).status_code, 503)
+            self.assertEqual(self.http.get(f"{url}?qualidade=HD", headers=intervalo).status_code, 206)
+            self.assertEqual(self.http.get(url, headers=intervalo).status_code, 206)
 
     def test_downgrade_preserva_marcador_do_player_que_manteve_o_slot(self):
         for com_progresso in (True, False):
