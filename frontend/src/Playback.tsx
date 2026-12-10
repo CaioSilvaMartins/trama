@@ -2,6 +2,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { HttpError, playbackApi, type EventoReproducao, type QualidadeDemo, type Reproducao } from './api';
 
 const SAVE_INTERVAL_MS = 5_000;
+const QUALITY_LABELS: Record<QualidadeDemo, string> = {
+  SD: 'SD (360p)',
+  HD: 'HD (720p)',
+  '4K': '4K (2160p)',
+};
 
 type PlayerState =
   | { status: 'idle' | 'opening' | 'finishing' | 'finished' }
@@ -14,6 +19,8 @@ type PlaybackSession = {
   position: number;
   duration: number;
   loaded: boolean;
+  quality: QualidadeDemo;
+  resumeOnLoad: boolean;
   finalEvent?: EventoReproducao;
   lastSent: number;
   lastSentAt: number;
@@ -61,6 +68,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
   const tentativa = useRef<string>(null);
   const active = useRef<PlaybackSession>(null);
   const video = useRef<HTMLVideoElement>(null);
+  const qualityPicker = useRef<HTMLSelectElement>(null);
   const action = useRef<HTMLButtonElement>(null);
   const retry = useRef<HTMLButtonElement>(null);
   const nextFocus = useRef<{ source: HTMLElement; target: FocusTarget }>(null);
@@ -98,7 +106,9 @@ function SignedPlayer({ movieId, token, onExpire }: {
         if (error instanceof HttpError && error.status === 401) {
           onExpire(token);
         } else if (error instanceof HttpError && [403, 404, 409].includes(error.status)) {
+          if (error.code === 'qualidade_do_plano' && (event.qualidade ?? 'SD') !== session.quality) return;
           transferFocus(video.current, 'action');
+          transferFocus(qualityPicker.current, 'action');
           transferFocus(retry.current, 'action');
           setFailed(undefined);
           setState({ status: 'error', message: openingError(error) });
@@ -124,6 +134,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
         evento: persisted ? 'progresso' : 'encerrar',
         posicao_ms: session.position,
         sequencia: ++session.sequencia,
+        ...(session.quality !== 'SD' ? { qualidade: session.quality } : {}),
       };
       if (!persisted) session.finalEvent = event;
       persist(session, event, true);
@@ -168,6 +179,8 @@ function SignedPlayer({ movieId, token, onExpire }: {
         position: previous?.id === media.id ? previous.position : media.posicao_ms,
         duration: media.duracao_ms,
         loaded: false,
+        quality: 'SD',
+        resumeOnLoad: false,
         lastSent: media.posicao_ms,
         lastSentAt: performance.now(),
       };
@@ -183,7 +196,8 @@ function SignedPlayer({ movieId, token, onExpire }: {
 
   function remember(player: HTMLVideoElement, immediate: boolean, playingAgain = false) {
     const session = active.current;
-    if (!session?.loaded || session.finalEvent || player.seeking || !Number.isFinite(player.currentTime)) return;
+    if (!session?.loaded || player !== video.current || session.finalEvent ||
+        player.seeking || !Number.isFinite(player.currentTime)) return;
     session.position = Math.min(session.duration, Math.round(player.currentTime * 1000));
     const now = performance.now();
     if (!playingAgain && (session.position === session.lastSent || (!immediate && now - session.lastSentAt < SAVE_INTERVAL_MS))) return;
@@ -191,15 +205,18 @@ function SignedPlayer({ movieId, token, onExpire }: {
     session.lastSentAt = now;
     persist(session, {
       evento: 'progresso', posicao_ms: session.position, sequencia: ++session.sequencia,
-      ...(quality === 'HD' ? { qualidade: quality } : {}),
+      ...(session.quality !== 'SD' ? { qualidade: session.quality } : {}),
     });
   }
 
   function changeQuality(next: QualidadeDemo) {
     const session = active.current;
-    if (!session || next === quality) return;
-    if (video.current) remember(video.current, true);
+    const player = video.current;
+    if (!session || !player || next === session.quality) return;
+    if (session.loaded) session.resumeOnLoad = !player.paused && !player.ended;
+    remember(player, true);
     session.loaded = false;
+    session.quality = next;
     setQuality(next);
   }
 
@@ -210,6 +227,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
       evento: 'concluir',
       posicao_ms: session.duration,
       sequencia: ++session.sequencia,
+      ...(session.quality !== 'SD' ? { qualidade: session.quality } : {}),
     };
     transferFocus(video.current, 'action');
     setState({ status: 'finishing' });
@@ -244,9 +262,9 @@ function SignedPlayer({ movieId, token, onExpire }: {
         {state.media.qualidades.length > 1 ? (
           <label className="playback-quality">
             Qualidade do vídeo
-            <select value={quality} onChange={(event) => changeQuality(event.target.value as QualidadeDemo)}>
+            <select ref={qualityPicker} value={quality} onChange={(event) => changeQuality(event.target.value as QualidadeDemo)}>
               {state.media.qualidades.map((option) => (
-                <option key={option} value={option}>{option === 'HD' ? 'HD (720p)' : 'SD (360p)'}</option>
+                <option key={option} value={option}>{QUALITY_LABELS[option]}</option>
               ))}
             </select>
           </label>
@@ -256,16 +274,20 @@ function SignedPlayer({ movieId, token, onExpire }: {
           ref={video}
           tabIndex={0}
           aria-label="Vídeo demonstrativo do Trama, sem áudio"
-          src={quality === 'HD' ? `${state.media.midia_url}?qualidade=HD` : state.media.midia_url}
+          src={quality === 'SD' ? state.media.midia_url : `${state.media.midia_url}?qualidade=${quality}`}
           controls
           playsInline
           preload="metadata"
           onLoadedMetadata={(event) => {
             const session = active.current;
-            if (!session) return;
             const player = event.currentTarget;
+            if (!session || player !== video.current) return;
             if (session.position && session.position / 1000 < player.duration) player.currentTime = session.position / 1000;
             session.loaded = true;
+            if (session.resumeOnLoad) {
+              session.resumeOnLoad = false;
+              void player.play().catch(() => {});
+            }
           }}
           onTimeUpdate={(event) => remember(event.currentTarget, false)}
           onPlay={(event) => remember(event.currentTarget, true, true)}
@@ -274,6 +296,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
           onEnded={complete}
           onError={() => {
             transferFocus(video.current, 'action');
+            transferFocus(qualityPicker.current, 'action');
             transferFocus(retry.current, 'action');
             setFailed(undefined);
             setState({ status: 'error', message: 'Não foi possível carregar o vídeo. Tente novamente.' });

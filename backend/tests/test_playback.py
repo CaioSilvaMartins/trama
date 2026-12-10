@@ -17,3 +17,4 @@ class PoliticaReproducaoTest(unittest.TestCase):
                 plano = {"qualidade_maxima": limite}
                 self.assertTrue(_qualidade_permitida(plano, "SD"))
                 self.assertEqual(_qualidade_permitida(plano, "HD"), limite != "SD")
+                self.assertEqual(_qualidade_permitida(plano, "4K"), limite == "4K")

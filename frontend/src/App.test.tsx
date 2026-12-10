@@ -922,6 +922,75 @@ describe('reprodução demonstrativa', () => {
     await screen.findByText(/Seu plano atual não inclui essa qualidade/);
     expect(events.at(-1)).toMatchObject({ evento: 'progresso', qualidade: 'HD', posicao_ms: 8_000 });
   });
+
+  it('troca entre 4K, HD e SD sem nova sessão e mantém posição e reprodução', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const events: Array<{ evento: string; qualidade?: string; posicao_ms: number }> = [];
+    let bookmark = 0;
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [demo] }]);
+      if (path === '/api/filmes/31') return Response.json(detail);
+      if (path === '/api/filmes/31/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/filmes/31/reproducoes') {
+        return Response.json({
+          id: 1, midia_url: '/api/reproducoes/1/midia', posicao_ms: bookmark, duracao_ms: 30_000,
+          qualidades: ['SD', 'HD', '4K'],
+        });
+      }
+      if (path === '/api/reproducoes/1/progresso') {
+        const event = JSON.parse(String(request?.body));
+        events.push(event);
+        bookmark = event.posicao_ms;
+        return new Response(null, { status: 204 });
+      }
+    });
+    render(<App />);
+    await openDemo();
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    const seletor = screen.getByRole('combobox', { name: 'Qualidade do vídeo' });
+    expect(within(seletor).getByRole('option', { name: '4K (2160p)' })).toBeTruthy();
+    seletor.focus();
+    const sd = playerAtMetadata();
+    sd.currentTime = 8;
+    Object.defineProperty(sd, 'paused', { value: false });
+
+    fill('Qualidade do vídeo', '4K');
+    const ultraHd = screen.getByLabelText('Vídeo demonstrativo do Trama, sem áudio') as HTMLVideoElement;
+    ultraHd.play = vi.fn().mockResolvedValue(undefined);
+    playerAtMetadata();
+    expect(ultraHd.play).toHaveBeenCalledOnce();
+    expect(ultraHd.getAttribute('src')).toBe('/api/reproducoes/1/midia?qualidade=4K');
+    expect(ultraHd.currentTime).toBe(8);
+    expect(document.activeElement).toBe(seletor);
+    ultraHd.currentTime = 11.5;
+    fireEvent.pause(ultraHd);
+    expect(events.at(-1)).toMatchObject({ evento: 'progresso', qualidade: '4K', posicao_ms: 11_500 });
+
+    fill('Qualidade do vídeo', 'HD');
+    const hd = screen.getByLabelText('Vídeo demonstrativo do Trama, sem áudio') as HTMLVideoElement;
+    hd.play = vi.fn().mockResolvedValue(undefined);
+    playerAtMetadata();
+    expect(hd.getAttribute('src')).toBe('/api/reproducoes/1/midia?qualidade=HD');
+    expect(hd.currentTime).toBe(11.5);
+    expect(hd.play).not.toHaveBeenCalled();
+    fill('Qualidade do vídeo', 'SD');
+    expect(playerAtMetadata().currentTime).toBe(11.5);
+    expect(callsTo('filmes/31/reproducoes')).toHaveLength(1);
+    expect(events.every((event) => event.evento === 'progresso')).toBe(true);
+
+    fill('Qualidade do vídeo', '4K');
+    const saida = playerAtMetadata();
+    saida.currentTime = 13.25;
+    fireEvent.timeUpdate(saida);
+    click(/Voltar ao catálogo/);
+    expect(events.at(-1)).toMatchObject({ evento: 'encerrar', qualidade: '4K', posicao_ms: 13_250 });
+    await openDemo();
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    expect(playerAtMetadata().currentTime).toBe(13.25);
+  });
 });
 
 describe('favoritos e avaliações', () => {

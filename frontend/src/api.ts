@@ -70,7 +70,7 @@ export async function getJson<T>(path: string, options?: RequestOptions): Promis
 export type RatingSummary = { media: number | null; quantidade: number };
 export type MoviePreferences = { favorito: boolean; nota: number | null };
 
-export type QualidadeDemo = 'SD' | 'HD';
+export type QualidadeDemo = 'SD' | 'HD' | '4K';
 export type Reproducao = {
   id: number;
   midia_url: string;
