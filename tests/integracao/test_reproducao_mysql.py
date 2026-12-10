@@ -15,6 +15,7 @@ from test_contas_mysql import CADASTRO, CREDENCIAIS, bearer
 
 
 INICIO = "/api/filmes/1/reproducoes"
+CONTINUAR_ASSISTINDO = "/api/continuar-assistindo"
 ASSET = Path(__file__).resolve().parents[2] / "media" / "trama-demo.mp4"
 
 
@@ -189,6 +190,58 @@ class ReproducaoMySQL(unittest.TestCase):
             SELECT ultima_sequencia, ultima_posicao_ms, encerrada_em IS NOT NULL
             FROM reproducao ORDER BY id LIMIT 3
         """), [(4, 20_000, 1), (2, 12_800, 1), (1, 30_000, 1)])
+
+    def test_continuar_assistindo_filtra_conta_pais_assinatura_midia_e_conclusao(self):
+        self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO).status_code, 401)
+        conta = self._conta()
+        outra = self._conta(email="sem-progresso@exemplo.invalid")
+        sessao = self._inicio(conta).json()["id"]
+        self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO, headers=conta).json(), [])
+        self._atualizar(conta, sessao, 1, 9_750, "encerrar")
+        resposta = self.http.get(CONTINUAR_ASSISTINDO, headers=conta)
+        self.assertEqual(resposta.status_code, 200)
+        self.assertEqual(resposta.headers["cache-control"], "private, no-store")
+        self.assertEqual(resposta.json(), [
+            {"id": 1, "titulo": "Filme A", "ano_lancamento": 2025, "duracao": 100, "posicao_ms": 9_750},
+        ])
+        self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO, headers=outra).json(), [])
+        with TemporaryDirectory() as raiz, patch.dict(os.environ, {"TRAMA_MEDIA_ROOT": raiz}):
+            self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO, headers=conta).json(), [])
+        executar(self.conexao, "UPDATE filme_pais SET id_pais = 2 WHERE id_filme = 1")
+        self.assertEqual(self.http.get(f"{CONTINUAR_ASSISTINDO}?pais=2", headers=conta).json(), [])
+        executar(self.conexao, "UPDATE filme_pais SET id_pais = 1 WHERE id_filme = 1")
+        self.assertEqual(self.http.delete("/api/assinaturas", headers=conta).status_code, 200)
+        self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO, headers=conta).json(), [])
+        self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1}).status_code, 200)
+        retomada = self._inicio(conta).json()
+        self.assertEqual(retomada["posicao_ms"], 9_750)
+        self._atualizar(conta, retomada["id"], 1, 30_000, "concluir")
+        self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO, headers=conta).json(), [])
+
+    def test_continuar_assistindo_mantem_recencia_em_reabertura_e_transferencia(self):
+        conta = self._conta(plano=2)
+        antiga = self._inicio(conta).json()["id"]
+        tentativa = str(uuid4())
+        recente = self._inicio(conta, tentativa).json()["id"]
+
+        def marcador():
+            return consultar(self.conexao, """
+                SELECT id_reproducao, posicao_ms, atualizado_em FROM progresso_reproducao
+            """)[0]
+
+        self._atualizar(conta, recente, 1, 9_000)
+        _, _, atualizado = marcador()
+        self.assertIsNotNone(atualizado)
+        self.assertEqual(self._inicio(conta, tentativa).json()["id"], recente)
+        self._atualizar(conta, recente, 2, 9_000)
+        self._atualizar(conta, recente, 1, 17_000)
+        self.assertEqual(marcador(), (recente, 9_000, atualizado))
+        self.assertEqual(self.http.put("/api/assinaturas", headers=conta, json={"id_plano": 1}).status_code, 200)
+        self._atualizar(conta, recente, 3, 25_000, "encerrar")
+        self.assertEqual(marcador(), (antiga, 9_000, atualizado))
+        self._atualizar(conta, antiga, 1, 8_000)
+        self.assertGreater(marcador()[2], atualizado)
+        self.assertEqual(self.http.get(CONTINUAR_ASSISTINDO, headers=conta).json()[0]["posicao_ms"], 8_000)
 
     def test_aberturas_concorrentes_e_uuid_repetido_respeitam_slot_unico(self):
         conta = self._conta()

@@ -142,6 +142,7 @@
 
 .genre-track li { min-width: 0; scroll-snap-align: start; }
 .genre-track .card { width: 100%; }
+.card-info .card-resume { color: #62695c; }
 .genre-track .poster { height: auto; aspect-ratio: 4 / 5; }
 .genre-track .poster-title { font-size: clamp(20px, 2.3vw, 30px); overflow-wrap: anywhere; }
 
