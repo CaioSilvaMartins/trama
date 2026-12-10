@@ -194,6 +194,16 @@ REPRODUCAO = {
     ),
 }
 
+RECENCIA_PROGRESSO = {
+    "progresso_reproducao": replace(
+        REPRODUCAO["progresso_reproducao"],
+        colunas={
+            **REPRODUCAO["progresso_reproducao"].colunas,
+            "atualizado_em": Coluna("datetime(6)", nula=True),
+        },
+    ),
+}
+
 HISTORICO = "migracao_esquema"
 COLUNAS_HISTORICO = Tabela(
     {

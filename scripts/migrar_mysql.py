@@ -11,7 +11,9 @@ import re
 
 import mysql.connector
 
-from .esquema_mysql import ASSINATURAS, BASE, CONTAS, COLUNAS_HISTORICO, CRIAR_HISTORICO, HISTORICO, REPRODUCAO
+from .esquema_mysql import (
+    ASSINATURAS, BASE, CONTAS, COLUNAS_HISTORICO, CRIAR_HISTORICO, HISTORICO, RECENCIA_PROGRESSO, REPRODUCAO,
+)
 
 
 class ErroMigracao(RuntimeError):
@@ -24,6 +26,7 @@ VERSOES = (
     (1, SQL / "migracoes" / "001_contas.sql", CONTAS),
     (2, SQL / "migracoes" / "002_vigencia_assinaturas.sql", ASSINATURAS),
     (3, SQL / "migracoes" / "003_reproducao.sql", REPRODUCAO),
+    (4, SQL / "migracoes" / "004_recencia_progresso.sql", RECENCIA_PROGRESSO),
 )
 
 
@@ -49,9 +52,18 @@ def _migracoes():
             if comandos[:2] != ("CREATE DATABASE sistema_streaming", "USE sistema_streaming"):
                 raise ErroMigracao("Cabeçalho inesperado em sql/criacao.sql.")
             comandos = comandos[2:]
+        ddl = comandos
+        if tabelas is ASSINATURAS:
+            padrao = r"ALTER TABLE ([a-z_]+)\s+MODIFY COLUMN "
+        elif tabelas is RECENCIA_PROGRESSO:
+            if len(comandos) != 2 or not comandos[1].startswith("UPDATE progresso_reproducao "):
+                raise ErroMigracao("Preenchimento inesperado na migração 004.")
+            padrao = r"ALTER TABLE ([a-z_]+)\s+ADD COLUMN "
+            ddl = comandos[:1]
+        else:
+            padrao = r"CREATE TABLE ([a-z_]+)\s*\("
         nomes = []
-        for comando in comandos:
-            padrao = r"ALTER TABLE ([a-z_]+)\s+MODIFY COLUMN " if tabelas is ASSINATURAS else r"CREATE TABLE ([a-z_]+)\s*\("
+        for comando in ddl:
             inicio = re.match(padrao, comando)
             if not inicio:
                 raise ErroMigracao(f"Comando inesperado na migração {versao:03d}.")
@@ -215,11 +227,23 @@ def _examinar(cursor, collation, migracoes):
     """)
     quantidade_precisa, = colunas_precisas
     _exigir(quantidade_precisa != 1, "Versão 002 parcial. Apenas uma coluna da vigência tem precisão de microssegundos.")
+    tem_recencia, = _consultar(cursor, """
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'progresso_reproducao'
+              AND COLUMN_NAME = 'atualizado_em'
+        )
+    """)[0]
     for migracao in migracoes:
         conhecidas.update(migracao.tabelas)
         if migracao.tabelas is ASSINATURAS:
             if quantidade_precisa == 2:
                 _exigir(len(presentes) == migracao.versao, "Falta a versão anterior à 002.")
+                presentes.add(migracao.versao)
+            continue
+        if migracao.tabelas is RECENCIA_PROGRESSO:
+            if tem_recencia:
+                _exigir(len(presentes) == migracao.versao, "Falta a versão anterior à 004.")
                 presentes.add(migracao.versao)
             continue
         encontradas = inventario.keys() & migracao.tabelas.keys()
@@ -236,6 +260,8 @@ def _examinar(cursor, collation, migracoes):
             tabelas = migracao.tabelas
             if tabelas is BASE and quantidade_precisa == 2:
                 tabelas = {**BASE, **ASSINATURAS}
+            if tabelas is REPRODUCAO and tem_recencia:
+                tabelas = {**REPRODUCAO, **RECENCIA_PROGRESSO}
             _validar_tabelas(cursor, inventario, collation, tabelas)
             presentes.add(migracao.versao)
     extras = inventario.keys() - conhecidas
@@ -303,6 +329,8 @@ def migrar(conexao):
                 if versao in registradas:
                     relatorio[versao] = "verificada"
                 elif versao in presentes:
+                    if migracao.tabelas is RECENCIA_PROGRESSO:
+                        cursor.execute(migracao.comandos[1])
                     _registrar(cursor, migracao, "aplicada")
                     conexao.commit()
                     relatorio[versao] = "reconhecida"

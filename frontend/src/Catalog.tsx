@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { getJson, HttpError, type Pais, type RatingSummary } from './api';
 
 export type FilmeResumo = {
@@ -10,6 +10,8 @@ export type FilmeResumo = {
 
 export type Genero = { id: number; tipo: string };
 type Faixa = Genero & { itens: FilmeResumo[] };
+type FilmeEmAndamento = FilmeResumo & { posicao_ms: number };
+type WaitForPlayback = (token?: string) => Promise<void> | undefined;
 type Pagina = { itens: FilmeResumo[]; total: number; pagina: number; por_pagina: number };
 type RequestState<T> =
   | { status: 'loading' }
@@ -31,26 +33,32 @@ type CatalogAccess = {
   onExpire?: (token: string) => void;
 };
 
-export function useCatalogRequest<T>(path: string, attempt: number, token?: string, onExpire?: CatalogAccess['onExpire']): RequestState<T> {
+export function useCatalogRequest<T>(
+  path: string, attempt: number, token?: string, onExpire?: CatalogAccess['onExpire'], waitForPlayback?: WaitForPlayback,
+): RequestState<T> {
   const key = path + '#' + attempt;
   const [response, setResponse] = useState<{ key: string; token?: string; state: RequestState<T> }>();
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    getJson<T>(path, { signal, token }).then(
-      (data) => {
+    async function load() {
+      try {
+        const pending = waitForPlayback?.(token);
+        if (pending) await pending;
+        if (signal.aborted) return;
+        const data = await getJson<T>(path, { signal, token });
         if (!signal.aborted) setResponse({ key, token, state: { status: 'ready', data } });
-      },
-      (error: unknown) => {
+      } catch (error) {
         if (signal.aborted) return;
         if (token && error instanceof HttpError && error.status === 401) onExpire?.(token);
         setResponse({
           key, token, state: { status: 'error', httpStatus: error instanceof HttpError ? error.status : undefined },
         });
-      },
-    );
+      }
+    }
+    void load();
     return () => controller.abort();
-  }, [key, path, token, onExpire]);
+  }, [key, path, token, onExpire, waitForPlayback]);
   return response?.key === key && response.token === token ? response.state : { status: 'loading' };
 }
 
@@ -63,7 +71,14 @@ function formatDuration(minutes: number) {
   return remaining === 0 ? `${hours}h` : `${hours}h ${remaining} min`;
 }
 
-export function MovieCard({ movie, onSelect }: { movie: FilmeResumo; onSelect: (id: number) => void }) {
+function formatPlaybackPosition(ms: number) {
+  const seconds = Math.floor(ms / 1000);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+type CarouselMovie = FilmeResumo & { posicao_ms?: number };
+
+export function MovieCard({ movie, onSelect }: { movie: CarouselMovie; onSelect: (id: number) => void }) {
   return (
     <button type="button" className="card" onClick={() => onSelect(movie.id)}>
       <div className="poster" style={{ backgroundColor: colors[movie.id % colors.length] }} aria-hidden="true">
@@ -74,21 +89,25 @@ export function MovieCard({ movie, onSelect }: { movie: FilmeResumo; onSelect: (
       <div className="card-info">
         <strong>{movie.titulo}</strong>
         <span>{movie.ano_lancamento} · {formatDuration(movie.duracao)}</span>
+        {movie.posicao_ms === undefined ? null : (
+          <span className="card-resume">Continuar de {formatPlaybackPosition(movie.posicao_ms)}</span>
+        )}
       </div>
     </button>
   );
 }
 
 function Carousel({
-  row, onSelect, onGenre,
+  headingId, title, movies, onSelect, onSeeAll,
 }: {
-  row: Faixa;
+  headingId: string;
+  title: string;
+  movies: CarouselMovie[];
   onSelect: (id: number) => void;
-  onGenre: (id: string) => void;
+  onSeeAll?: () => void;
 }) {
   const track = useRef<HTMLUListElement>(null);
   const [edges, setEdges] = useState({ previous: false, next: false });
-  const headingId = `genero-${row.id}`;
 
   function measure() {
     const list = track.current;
@@ -118,22 +137,23 @@ function Carousel({
   return (
     <section className="genre-row" aria-labelledby={headingId}>
       <div className="genre-header">
-        <h3 id={headingId}>{row.tipo}</h3>
+        <h3 id={headingId}>{title}</h3>
         <div className="genre-actions">
-          <button type="button" className="genre-link" onClick={() => onGenre(String(row.id))}
-            aria-label={`Ver todos: ${row.tipo}`}>Ver todos</button>
+          {onSeeAll ? (
+            <button type="button" className="genre-link" onClick={onSeeAll} aria-label={`Ver todos: ${title}`}>Ver todos</button>
+          ) : null}
           {edges.previous || edges.next ? (
             <div className="genre-arrows">
-              <button type="button" aria-label={`Voltar em ${row.tipo}`} aria-disabled={!edges.previous}
+              <button type="button" aria-label={`Voltar em ${title}`} aria-disabled={!edges.previous}
                 onClick={() => edges.previous && move(-1)}>←</button>
-              <button type="button" aria-label={`Avançar em ${row.tipo}`} aria-disabled={!edges.next}
+              <button type="button" aria-label={`Avançar em ${title}`} aria-disabled={!edges.next}
                 onClick={() => edges.next && move(1)}>→</button>
             </div>
           ) : null}
         </div>
       </div>
       <ul className="genre-track" ref={track} onScroll={measure}>
-        {row.itens.map((movie) => <li key={movie.id}><MovieCard movie={movie} onSelect={onSelect} /></li>)}
+        {movies.map((movie) => <li key={movie.id}><MovieCard movie={movie} onSelect={onSelect} /></li>)}
       </ul>
     </section>
   );
@@ -151,10 +171,12 @@ type CatalogProps = CatalogAccess & {
   onRetry: () => void;
   onChange: (filters: Filters) => void;
   onSelect: (id: number) => void;
+  onResume: (id: number) => void;
+  waitForPlayback: WaitForPlayback;
 };
 
 export function Catalog({
-  filters, generos, paises, optionsFailed, attempt, token, onExpire, onRetry, onChange, onSelect,
+  filters, generos, paises, optionsFailed, attempt, token, onExpire, onRetry, onChange, onSelect, onResume, waitForPlayback,
 }: CatalogProps) {
   const { busca, genero, pais, pagina } = filters;
   const term = busca.trim();
@@ -225,8 +247,12 @@ export function Catalog({
               onPage={(next) => onChange({ ...filters, pagina: next })} onSelect={onSelect} onRetry={onRetry} />
           </>
         ) : (
-          <GenreRows key={token ? 'conta' : pais} path={'carrosseis' + query} attempt={attempt} token={token} onExpire={onExpire}
-            onSelect={onSelect} onGenre={changeGenre} onRetry={onRetry} />
+          <>
+            {token ? <ContinueWatching token={token} attempt={attempt} onExpire={onExpire}
+              onSelect={onResume} waitForPlayback={waitForPlayback} /> : null}
+            <GenreRows key={token ? 'conta' : pais} path={'carrosseis' + query} attempt={attempt} token={token} onExpire={onExpire}
+              onSelect={onSelect} onGenre={changeGenre} onRetry={onRetry} />
+          </>
         )}
       </section>
     </>
@@ -249,7 +275,18 @@ function GenreRows({ path, attempt, token, onExpire, onSelect, onGenre, onRetry 
   if (response.status === 'loading') return <p role="status" className="state">Carregando catálogo...</p>;
   if (response.status === 'error') return <LoadingError onRetry={onRetry} />;
   if (!response.data.length) return <p className="state">Nenhum filme disponível nesta seleção.</p>;
-  return response.data.map((row) => <Carousel key={row.id} row={row} onSelect={onSelect} onGenre={onGenre} />);
+  return response.data.map((row) => (
+    <Carousel key={row.id} headingId={`genero-${row.id}`} title={row.tipo} movies={row.itens}
+      onSelect={onSelect} onSeeAll={() => onGenre(String(row.id))} />
+  ));
+}
+
+function ContinueWatching({ token, attempt, onExpire, onSelect, waitForPlayback }: Pick<
+  CatalogProps, 'attempt' | 'onExpire' | 'onSelect' | 'waitForPlayback'
+> & { token: string }) {
+  const response = useCatalogRequest<FilmeEmAndamento[]>('continuar-assistindo', attempt, token, onExpire, waitForPlayback);
+  if (response.status !== 'ready' || !response.data.length) return null;
+  return <Carousel headingId="continue-watching" title="Continuar assistindo" movies={response.data} onSelect={onSelect} />;
 }
 
 function MovieList({ path, attempt, token, onExpire, page, onPage, onSelect, onRetry }: ResultsProps & {
@@ -288,7 +325,7 @@ export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites,
   fromFavorites: boolean;
   onRetry: () => void;
   onClose: () => void;
-  renderPlayback: (movie: Filme) => ReactNode;
+  renderPlayback: (movie: Filme, back: RefObject<HTMLButtonElement | null>) => ReactNode;
   renderPreferences: (movie: Filme) => ReactNode;
 }) {
   const path = 'filmes/' + id + (pais && !token ? '?' + new URLSearchParams({ pais }) : '');
@@ -320,7 +357,7 @@ export function MovieDetail({ id, pais, attempt, token, onExpire, fromFavorites,
             <p><b>Idioma original</b><br />{response.data.idioma_original}</p>
             <p><b>Produtora</b><br />{response.data.produtora}</p>
           </div>
-          {response.data.midia_demo ? renderPlayback(response.data) : null}
+          {response.data.midia_demo ? renderPlayback(response.data, back) : null}
           {renderPreferences(response.data)}
         </>
       ) : null}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { HttpError, playbackApi, type EventoReproducao, type QualidadeDemo, type Reproducao } from './api';
 
 const SAVE_INTERVAL_MS = 5_000;
@@ -22,6 +22,7 @@ type PlaybackSession = {
   quality: QualidadeDemo;
   resumeOnLoad: boolean;
   finalEvent?: EventoReproducao;
+  finalSave?: Promise<void>;
   lastSent: number;
   lastSentAt: number;
 };
@@ -41,27 +42,28 @@ function openingError(error: unknown) {
   return 'Não foi possível abrir o vídeo. Tente novamente.';
 }
 
-export function MoviePlayback({ movieId, token, onSignIn, onExpire }: {
+type PlayerOptions = {
   movieId: number;
+  onExpire: (token: string) => void;
+  initialBack?: RefObject<HTMLButtonElement | null>;
+  onFinishing: (token: string, saving: Promise<void>) => void;
+};
+
+export function MoviePlayback({ token, onSignIn, ...options }: PlayerOptions & {
   token?: string;
   onSignIn: () => void;
-  onExpire: (token: string) => void;
 }) {
   return (
     <section className="playback" aria-labelledby="playback-title">
       <h2 id="playback-title">Vídeo demonstrativo</h2>
-      {token ? <SignedPlayer key={token} movieId={movieId} token={token} onExpire={onExpire} /> : (
+      {token ? <SignedPlayer key={token} token={token} {...options} /> : (
         <button type="button" className="preference-action" onClick={onSignIn}>Entrar para assistir</button>
       )}
     </section>
   );
 }
 
-function SignedPlayer({ movieId, token, onExpire }: {
-  movieId: number;
-  token: string;
-  onExpire: (token: string) => void;
-}) {
+function SignedPlayer({ movieId, token, onExpire, initialBack, onFinishing }: PlayerOptions & { token: string }) {
   const [state, setState] = useState<PlayerState>({ status: 'idle' });
   const [failed, setFailed] = useState<EventoReproducao>();
   const [quality, setQuality] = useState<QualidadeDemo>('SD');
@@ -73,6 +75,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
   const retry = useRef<HTMLButtonElement>(null);
   const nextFocus = useRef<{ source: HTMLElement; target: FocusTarget }>(null);
   const mounted = useRef(false);
+  const opened = useRef(false);
 
   const transferFocus = useCallback((source: HTMLElement | null, target: FocusTarget) => {
     if (source && document.activeElement === source) nextFocus.current = { source, target };
@@ -90,7 +93,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
   const persist = useCallback((
     session: PlaybackSession, event: EventoReproducao, background = false,
   ) => {
-    void playbackApi.save(session.id, token, event, background).then(
+    const saving = playbackApi.save(session.id, token, event, background).then(
       () => {
         if (background || !mounted.current || active.current !== session || session.sequencia !== event.sequencia) return;
         transferFocus(retry.current, event.evento === 'concluir' ? 'action' : 'video');
@@ -118,15 +121,22 @@ function SignedPlayer({ movieId, token, onExpire }: {
         }
       },
     );
-  }, [onExpire, token, transferFocus]);
+    if (event.evento !== 'progresso') {
+      session.finalSave = saving;
+      onFinishing(token, saving);
+      void saving.then(() => {
+        if (session.finalSave === saving) session.finalSave = undefined;
+      });
+    }
+  }, [onExpire, onFinishing, token, transferFocus]);
 
   useEffect(() => {
     mounted.current = true;
-    function close(persisted: boolean) {
+    function close(persisted: boolean, leavingPage = false) {
       const session = active.current;
       if (!session) return;
       if (session.finalEvent) {
-        if (!persisted) persist(session, session.finalEvent, true);
+        if (!persisted && (!session.finalSave || leavingPage)) persist(session, session.finalEvent, true);
         return;
       }
       if (persisted) video.current?.pause();
@@ -140,7 +150,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
       persist(session, event, true);
     }
     function pageHide(event: PageTransitionEvent) {
-      close(event.persisted);
+      close(event.persisted, true);
     }
     window.addEventListener('pagehide', pageHide);
     return () => {
@@ -152,8 +162,9 @@ function SignedPlayer({ movieId, token, onExpire }: {
 
   const actionBusy = state.status === 'opening' || state.status === 'finishing';
 
-  async function open() {
+  const open = useCallback(async (focusFrom?: HTMLButtonElement | null) => {
     if (actionBusy) return;
+    opened.current = true;
     setState({ status: 'opening' });
     setFailed(undefined);
     try {
@@ -184,7 +195,7 @@ function SignedPlayer({ movieId, token, onExpire }: {
         lastSent: media.posicao_ms,
         lastSentAt: performance.now(),
       };
-      transferFocus(action.current, 'video');
+      transferFocus(focusFrom ?? action.current, 'video');
       setQuality('SD');
       setState({ status: 'playing', media });
     } catch (error) {
@@ -192,7 +203,15 @@ function SignedPlayer({ movieId, token, onExpire }: {
       if (error instanceof HttpError && error.status === 401) onExpire(token);
       else setState({ status: 'error', message: openingError(error) });
     }
-  }
+  }, [actionBusy, movieId, onExpire, token, transferFocus]);
+
+  useEffect(() => {
+    if (!initialBack || opened.current) return;
+    const timer = window.setTimeout(() => {
+      if (!opened.current) void open(initialBack.current);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [initialBack, open]);
 
   function remember(player: HTMLVideoElement, immediate: boolean, playingAgain = false) {
     const session = active.current;

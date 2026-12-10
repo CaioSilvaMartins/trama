@@ -33,6 +33,7 @@ function setupFetch(handler: Handler) {
       case '/api/generos':
         return Response.json([]);
       case '/api/carrosseis':
+      case '/api/continuar-assistindo':
         return Response.json([]);
       case '/api/assinaturas':
         return Response.json(emptySubscriptions);
@@ -738,6 +739,7 @@ describe('reprodução demonstrativa', () => {
     });
     render(<App />);
     await openDemo();
+    expect(callsTo('continuar-assistindo')).toHaveLength(0);
     fireEvent.click(await screen.findByRole('button', { name: 'Entrar para assistir' }));
     expect(callsTo('filmes/31/reproducoes')).toHaveLength(0);
     fill('Email', profile.email);
@@ -990,6 +992,77 @@ describe('reprodução demonstrativa', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
     await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
     expect(playerAtMetadata().currentTime).toBe(13.25);
+  });
+
+  it('Continuar assistindo retoma do ponto gravado e remove a faixa após a escrita final', async () => {
+    sessionStorage.setItem('sessao', bearer);
+    const encerramento = pendingResponse();
+    const conclusao = pendingResponse();
+    const saves: string[] = [];
+    let bookmark = 0;
+    let playbackId = 0;
+    setupFetch((path, request) => {
+      if (path === '/api/conta') return Response.json(profile);
+      if (path === '/api/carrosseis') return Response.json([{ ...genre, itens: [demo] }]);
+      if (path === '/api/continuar-assistindo') {
+        expect(authHeader(request)).toBe(`Bearer ${bearer}`);
+        return Response.json(bookmark ? [{ ...demo, posicao_ms: bookmark }] : []);
+      }
+      if (path === '/api/filmes/31') return Response.json(detail);
+      if (path === '/api/filmes/31/preferencias') return Response.json({ favorito: false, nota: null });
+      if (path === '/api/filmes/31/reproducoes') {
+        const id = ++playbackId;
+        return Response.json({ id, midia_url: `/api/reproducoes/${id}/midia`, posicao_ms: bookmark, duracao_ms: 30_000, qualidades: ['SD'] });
+      }
+      if (path === '/api/reproducoes/1/progresso' || path === '/api/reproducoes/2/progresso') {
+        const event = JSON.parse(String(request?.body));
+        saves.push(event.evento);
+        if (event.evento === 'encerrar') {
+          expect(request?.keepalive).toBe(true);
+          expect(event.posicao_ms).toBe(9_750);
+          return encerramento.promise;
+        }
+        if (event.evento === 'concluir') return conclusao.promise;
+        return new Response(null, { status: 204 });
+      }
+    });
+    render(<App />);
+    await openDemo();
+    expect(callsTo('continuar-assistindo')).toHaveLength(1);
+    expect(screen.queryByRole('heading', { name: 'Continuar assistindo' })).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Abrir vídeo' }));
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    const original = playerAtMetadata();
+    original.currentTime = 9.75;
+    fireEvent.timeUpdate(original);
+    click(/Voltar ao catálogo/);
+    await screen.findByRole('heading', { name: genre.tipo });
+    expect(saves.at(-1)).toBe('encerrar');
+    expect(callsTo('continuar-assistindo')).toHaveLength(1);
+    await act(async () => {
+      bookmark = 9_750;
+      encerramento.respond(new Response(null, { status: 204 }));
+    });
+
+    const faixa = await screen.findByRole('region', { name: 'Continuar assistindo' });
+    fireEvent.click(within(faixa).getByRole('button', { name: /Filme de demonstração.*Continuar de 0:09/ }));
+    await screen.findByLabelText('Vídeo demonstrativo do Trama, sem áudio');
+    const retomada = playerAtMetadata();
+    expect(retomada.currentTime).toBe(9.75);
+    expect(retomada.getAttribute('src')).toBe('/api/reproducoes/2/midia');
+    expect(callsTo('filmes/31/reproducoes')).toHaveLength(2);
+    expect(document.activeElement).toBe(retomada);
+    fireEvent.ended(retomada);
+    click(/Voltar ao catálogo/);
+    await screen.findByRole('heading', { name: genre.tipo });
+    expect(saves.filter((event) => event === 'concluir')).toHaveLength(1);
+    expect(callsTo('continuar-assistindo')).toHaveLength(2);
+    await act(async () => {
+      bookmark = 0;
+      conclusao.respond(new Response(null, { status: 204 }));
+    });
+    expect(callsTo('continuar-assistindo')).toHaveLength(3);
+    expect(screen.queryByRole('heading', { name: 'Continuar assistindo' })).toBeNull();
   });
 });
 

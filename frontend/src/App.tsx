@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Account } from './Account';
 import { type Pais } from './api';
 import { Catalog, initialFilters, MovieDetail, useCatalogRequest, type Genero } from './Catalog';
@@ -17,10 +17,11 @@ export function App() {
   const catalogScope = account ? `${account.token}:${account.account.id_pais}` : 'visitor';
   const [accountOpen, setAccountOpen] = useState(() => resetToken !== null);
   const [catalog, setCatalog] = useState({ scope: catalogScope, filters: initialFilters });
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<{ id: number; resumeToken?: string } | null>(null);
   const [favoritesOpen, setFavoritesOpen] = useState(false);
   const [retry, setRetry] = useState(0);
   const accountButton = useRef<HTMLButtonElement>(null);
+  const pendingPlayback = useRef<{ token: string; settled: Promise<void> }>(null);
   const scopeChanged = catalogReady && catalog.scope !== catalogScope;
   const filters = scopeChanged ? { ...catalog.filters, pagina: 1 } : catalog.filters;
   if (scopeChanged) setCatalog({ scope: catalogScope, filters });
@@ -30,6 +31,22 @@ export function App() {
   const countries = paises.status === 'ready'
     ? { status: paises.status, items: paises.data }
     : { status: paises.status === 'error' ? 'unavailable' as const : 'loading' as const };
+
+  const onPlaybackFinishing = useCallback((savedToken: string, saving: Promise<void>) => {
+    const previous = pendingPlayback.current;
+    const writes = previous?.token === savedToken ? [previous.settled, saving] : [saving];
+    const settled = Promise.allSettled(writes).then(() => {});
+    const pending = { token: savedToken, settled };
+    pendingPlayback.current = pending;
+    void settled.then(() => {
+      if (pendingPlayback.current === pending) pendingPlayback.current = null;
+    });
+  }, []);
+
+  const waitForPlayback = useCallback((catalogToken?: string) => {
+    const pending = pendingPlayback.current;
+    return pending && pending.token === catalogToken ? pending.settled : undefined;
+  }, []);
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -61,7 +78,7 @@ export function App() {
   }
 
   function openMovie(id: number) {
-    setSelected(id);
+    setSelected({ id });
   }
 
   function openFavorites() {
@@ -101,11 +118,12 @@ export function App() {
             ) : <p role="status">Carregando sua conta…</p>}
           </section>
         ) : selected !== null ? (
-          <MovieDetail key={selected} id={selected} pais={filters.pais} attempt={retry}
+          <MovieDetail key={selected.id} id={selected.id} pais={filters.pais} attempt={retry}
             token={token} onExpire={auth.expireSession}
             fromFavorites={favoritesOpen} onRetry={retryRequest} onClose={closeMovie}
-            renderPlayback={(movie) => (
-              <MoviePlayback movieId={movie.id} token={token} onSignIn={openAccount} onExpire={auth.expireSession} />
+            renderPlayback={(movie, back) => (
+              <MoviePlayback movieId={movie.id} token={token} onSignIn={openAccount} onExpire={auth.expireSession}
+                initialBack={token && selected.resumeToken === token ? back : undefined} onFinishing={onPlaybackFinishing} />
             )}
             renderPreferences={(movie) => (
               <MovieInteractions movieId={movie.id} summary={movie.avaliacoes} token={token}
@@ -119,7 +137,8 @@ export function App() {
             optionsFailed={generos.status === 'error' || (!token && paises.status === 'error')}
             token={token} onExpire={auth.expireSession}
             attempt={retry} onRetry={retryRequest}
-            onChange={(next) => setCatalog({ scope: catalogScope, filters: next })} onSelect={openMovie} />
+            onChange={(next) => setCatalog({ scope: catalogScope, filters: next })} onSelect={openMovie}
+            onResume={(id) => setSelected({ id, resumeToken: token })} waitForPlayback={waitForPlayback} />
         )}
       </main>
       <footer><span><span aria-hidden="true">◒</span> &nbsp; TRAMA</span></footer>

@@ -5,9 +5,9 @@ Atualizado em 10 de dezembro de 2026. O Trama é uma aplicação de streaming pa
 ## Retomar em outro chat
 
 - Repositório [CaioSilvaMartins/trama](https://github.com/CaioSilvaMartins/trama). Confira `git status --short --branch`, o histórico local e as referências remotas antes de editar. Preserve alterações locais e commits existentes.
-- A `main` contém a migração 003 e o player com retomada, limite de reproduções simultâneas, variantes SD e HD e a correção de progresso após redução de plano. A entrega 4K está na branch `codex/player-4k`, criada a partir do merge dessa entrega na `main`. [Pull request #5](https://github.com/CaioSilvaMartins/trama/pull/5)
+- A `main` contém a migração 003 e o player com retomada, limite de reproduções simultâneas, variantes SD, HD e 4K e a correção de progresso após redução de plano. O trabalho de **Continuar assistindo** está na branch `codex/continuar-assistindo`, criada sobre o merge da entrega 4K. [Pull request #6](https://github.com/CaioSilvaMartins/trama/pull/6)
 - O aceite da entrega de limites e SD/HD cobriu 33 testes React, 10 testes unitários do backend, 36 testes de integração MySQL e o build. O QA verificou duas abas, liberação de vaga e troca SD/HD com posição preservada no Brave. Também reproduziu as duas ordens de fechamento após redução de plano e conferiu a retomada em 18,75 s após a correção.
-- A migração até 003 foi validada em MySQL descartável. A última situação registrada deixa a aplicação das migrações na base principal e o envio por SMTP real pendentes. O projeto também está pendente de publicação em um ambiente público.
+- As migrações até 004 foram validadas em MySQL descartável. A última situação registrada deixa a aplicação das migrações na base principal e o envio por SMTP real pendentes. O projeto também está pendente de publicação em um ambiente público.
 
 ## 4K no player
 
@@ -28,12 +28,12 @@ Pontos de entrada para a tarefa: [API de reprodução](../backend/playback.py), 
 
 | Etapa | Estado atual |
 | --- | --- |
-| 1. Fundação | Ambiente local, DDL acadêmico, gerador de dados e executor de migrações. A migração 001 cria as tabelas de acesso, a 002 dá precisão de microssegundos às assinaturas e a 003 cria as tabelas do player. |
+| 1. Fundação | Ambiente local, DDL acadêmico, gerador de dados e executor de migrações. A migração 001 cria as tabelas de acesso, a 002 dá precisão de microssegundos às assinaturas, a 003 cria as tabelas do player e a 004 registra quando o ponto salvo mudou. |
 | 2. Catálogo | Carrosséis por gênero, busca paginada, “Ver todos”, filtros e detalhes. Visitante pode selecionar país. Após login, a API aplica o país da conta e a interface oculta o seletor. Ao trocar de sessão, a página volta a 1 e respostas antigas são descartadas. |
 | 3. Contas | Cadastro, login, logout, conta e recuperação. Sessões bearer revogáveis e perfil cliente por padrão. Recuperação verificada com transporte simulado. |
 | 4. Preferências | Favoritos, coleção pessoal, notas de 1 a 5 e média pública. Uma associação de cada tipo por conta e filme. |
 | 5. Assinaturas | Contratação, troca, cancelamento e histórico em Minha conta. Operações imediatas em UTC. |
-| 6. Reprodução | Clipe original protegido por assinatura e país, retomada, slots por plano e variantes SD, HD e 4K. Integração dos eventos reais às estatísticas prevista. |
+| 6. Reprodução | Clipe original protegido por assinatura e país, retomada, faixa Continuar assistindo, slots por plano e variantes SD, HD e 4K. Integração dos eventos reais às estatísticas prevista. |
 
 ## Decisões que orientam as próximas mudanças
 
@@ -55,22 +55,27 @@ Para integração, aponte `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER` e `MYSQL_PASS
 
 Use somente os subagentes **Dev** e **QA**, ambos `gpt-6.2-sol` com esforço `medium`. Se os agentes do chat anterior estiverem indisponíveis, recrie apenas esses dois papéis com a mesma configuração.
 
-1. **Dev** lê o repositório, comunica critérios de aceite antes de editar, implementa e executa as verificações. Entrega ao QA os arquivos, os critérios, os resultados e as limitações.
-2. **QA** inspeciona o diff e verifica de forma independente o fluxo principal, erros, bordas e regressões. Quando houver interface, confere teclado e responsividade. Registra defeitos com gravidade, passos, resultado esperado e observado. As correções de produção ficam com o Dev.
+1. **Dev** lê o repositório, comunica critérios de aceite antes de editar, implementa e roda testes focados na mudança. Entrega ao QA os arquivos, os critérios, os resultados e as limitações.
+2. **QA** inspeciona o diff, verifica de forma independente o fluxo principal, erros, bordas e regressões e roda a suíte completa para o aceite. Quando houver interface, confere teclado e responsividade. Após uma correção, rechecagem só das áreas afetadas, evitando repetir verificações avulsas. Registra defeitos com gravidade, passos, resultado esperado e observado. As correções de produção ficam com o Dev.
 3. **Dev e QA** repetem correção e validação até um parecer **APROVADO**. QA usa **REPROVADO** para requisito que falhou e **BLOQUEADO** quando faltam condições para verificar.
 4. **Coordenador** confirma as evidências e publica commits por mudança coerente na branch de trabalho. A integração à `main` segue a aprovação do usuário.
 
 Use as skills pertinentes ao trabalho quando estiverem disponíveis no ambiente, como `vercel-react-best-practices` para React, `web-design-guidelines` para auditoria visual, `systematic-debugging` para falhas e `verification-before-completion` para o aceite. A disponibilidade de skills locais depende do computador.
 
-## Próxima tarefa — Continuar assistindo
+## Continuar assistindo
 
-Mostrar a faixa só para quem tem pelo menos um filme disponível com progresso salvo maior que zero e reprodução incompleta. Ordenar pelos mais recentes. O cartão abre o player na posição salva e a faixa desaparece depois que o último filme for concluído.
+A faixa do catálogo autenticado exibe títulos reproduzíveis com ponto salvo maior que zero e menor que a duração do vídeo, na ordem da alteração do ponto salvo mais recente. O cartão abre o player na posição retornada pela reprodução. Ao voltar da ficha, o catálogo aguarda o encerramento ou a conclusão pendente antes de consultar a faixa. Quando o último título é concluído, a faixa desaparece.
+
+O aceite cobriu 35 testes React, 10 testes unitários do backend, 41 testes em MySQL descartável e o build. No Brave, o QA abriu o cartão por teclado em uma tela de 360 px e confirmou o foco no vídeo e a retomada em 11,936 s. Os testes React e MySQL confirmaram a remoção após a conclusão.
+
+## Próxima etapa — Administração e indicadores
+
+Criar acesso administrativo para gerenciar filmes, gêneros, capas, vídeos e disponibilidade por país. Validar uploads, registrar alterações e ligar os eventos reais de reprodução aos indicadores de consumo.
 
 ## Etapas posteriores
 
-1. **Etapa 7 — Administração e indicadores.** Criar acesso administrativo para gerenciar filmes, gêneros, capas, vídeos e disponibilidade por país. Validar uploads, registrar alterações e ligar os eventos reais de reprodução aos indicadores de consumo.
-2. **Etapa 8 — Verificação integrada.** Conferir conta, catálogo, autorização, histórico, player e administração juntos. Validar concorrência, falhas, teclado, telas menores, consultas e credenciais. Validar também a entrega real de recuperação por email.
-3. **Etapa 9 — Publicação.** Configurar hospedagem, HTTPS, segredos, migrações, testes automáticos, logs e backups com restauração verificada. Preparar uma conta demonstrativa limitada, imagens e vídeo de apresentação para o portfólio.
+1. **Etapa 8 — Verificação integrada.** Conferir conta, catálogo, autorização, histórico, player e administração juntos. Validar concorrência, falhas, teclado, telas menores, consultas e credenciais. Validar também a entrega real de recuperação por email.
+2. **Etapa 9 — Publicação.** Configurar hospedagem, HTTPS, segredos, migrações, testes automáticos, logs e backups com restauração verificada. Preparar uma conta demonstrativa limitada, imagens e vídeo de apresentação para o portfólio.
 
 ### Outros carrosséis futuros
 

@@ -2,12 +2,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from threading import Barrier
 import unittest
+from unittest.mock import patch
 
 import mysql.connector
 
 from mysql_isolado import banco_isolado, consultar, executar, integracao_habilitada
 from scripts.esquema_mysql import BASE, CONTAS, HISTORICO, REPRODUCAO
-from scripts.migrar_mysql import ErroMigracao, SQL, ler_comandos, migrar
+from scripts.migrar_mysql import ErroMigracao, SQL, VERSOES, ler_comandos, migrar
 
 
 DDL_BASE = ler_comandos(SQL / "criacao.sql")[2:]
@@ -54,12 +55,12 @@ class MigracoesMySQL(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             resultados = list(executor.map(lambda _: executar_migracoes(), range(2)))
         self.assertCountEqual(resultados, [
-            {0: "aplicada", 1: "aplicada", 2: "aplicada", 3: "aplicada"},
-            {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada"},
+            {0: "aplicada", 1: "aplicada", 2: "aplicada", 3: "aplicada", 4: "aplicada"},
+            {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada", 4: "verificada"},
         ])
         self.assertEqual(tabelas(self.conexao), BASE.keys() | CONTAS.keys() | REPRODUCAO.keys() | {HISTORICO})
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada"})
+        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada", 4: "verificada"})
 
     def test_base_existente_preserva_dados_ids_e_clientes_sinteticos(self):
         executar(self.conexao, *DDL_BASE)
@@ -72,7 +73,7 @@ class MigracoesMySQL(unittest.TestCase):
         outras_tabelas = BASE.keys() - {"assinatura"}
         antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in outras_tabelas}
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "aplicada", 2: "aplicada", 3: "aplicada"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "aplicada", 2: "aplicada", 3: "aplicada", 4: "aplicada"})
         self.assertEqual(
             {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in outras_tabelas},
             antes,
@@ -95,17 +96,40 @@ class MigracoesMySQL(unittest.TestCase):
         )
         antes = {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in CONTAS}
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "aplicada", 3: "aplicada"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "aplicada", 3: "aplicada", 4: "aplicada"})
         self.assertEqual(
             {nome: consultar(self.conexao, f"SELECT * FROM {nome}") for nome in CONTAS},
             antes,
         )
         self.conexao.commit()
-        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada"})
+        self.assertEqual(migrar(self.conexao), {0: "verificada", 1: "verificada", 2: "verificada", 3: "verificada", 4: "verificada"})
 
     def test_reconhece_vigencia_precisa_sem_historico(self):
         executar(self.conexao, *DDL_BASE, *DDL_CONTAS, *DDL_ASSINATURAS)
-        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "reconhecida", 3: "aplicada"})
+        self.assertEqual(migrar(self.conexao), {0: "reconhecida", 1: "reconhecida", 2: "reconhecida", 3: "aplicada", 4: "aplicada"})
+
+    def test_recencia_preserva_marcador_legado_e_preenche_horario_uma_vez(self):
+        with patch("scripts.migrar_mysql.VERSOES", VERSOES[:4]):
+            migrar(self.conexao)
+        preencher_base(self.conexao)
+        executar(self.conexao, """
+            INSERT INTO reproducao (
+                id, id_cliente, id_filme, id_pais, chave_inicio, acesso_hash, midia_hash,
+                midia_expira_em, iniciada_em, ultima_interacao_em, ultima_sequencia, ultima_posicao_ms
+            ) VALUES (
+                98, 27, 53, 13, REPEAT('a', 64), REPEAT('b', 64), REPEAT('c', 64),
+                '2026-02-01 12:10:00', '2026-02-01 12:00:00', '2026-02-01 12:00:10.125000', 3, 9250
+            )
+        """, "INSERT INTO progresso_reproducao VALUES (27, 53, 98, 9250)")
+
+        self.assertEqual(migrar(self.conexao)[4], "aplicada")
+        executar(self.conexao, """
+            UPDATE reproducao SET ultima_interacao_em = '2026-02-01 12:01:00' WHERE id = 98
+        """)
+        self.assertEqual(migrar(self.conexao)[4], "verificada")
+        self.assertEqual(consultar(self.conexao, "SELECT * FROM progresso_reproducao"), [
+            (27, 53, 98, 9250, datetime(2026, 2, 1, 12, 0, 10, 125000)),
+        ])
 
     def test_recusa_alteracao_parcial_da_vigencia(self):
         executar(self.conexao, *DDL_BASE, *DDL_CONTAS, """

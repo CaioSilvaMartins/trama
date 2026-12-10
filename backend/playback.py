@@ -50,11 +50,15 @@ class EventoReproducao(BaseModel):
     qualidade: QualidadeDemo = "SD"
 
 
-def tem_midia_demo(filme_id):
+def _filme_demo_id():
     try:
-        return filme_id == inteiro_positivo("TRAMA_DEMO_FILM_ID", 0)
+        return inteiro_positivo("TRAMA_DEMO_FILM_ID", 0) or None
     except ValueError:
-        return False
+        return None
+
+
+def tem_midia_demo(filme_id):
+    return filme_id == _filme_demo_id()
 
 
 def _arquivo_demo(qualidade):
@@ -99,19 +103,23 @@ def _exigir_acesso(cur, cliente_id, acesso_hash, agora):
         raise _acesso_invalido()
 
 
+def _plano_vigente(cur, cliente_id, agora):
+    cur.execute("""
+        SELECT p.quantidade_dispositivos, p.qualidade_maxima
+        FROM assinatura a JOIN plano p ON p.id = a.id_plano
+        WHERE a.id_cliente = %s AND a.data_inicio <= %s
+          AND (a.data_termino IS NULL OR %s < a.data_termino)
+        ORDER BY a.data_inicio DESC, a.id DESC
+        LIMIT 1
+    """, (cliente_id, agora, agora))
+    return cur.fetchone()
+
+
 def _autorizar_filme(cur, cliente_id, filme_id, pais_id, agora):
     if tem_midia_demo(filme_id):
         cur.execute("SELECT 1 FROM filme_pais WHERE id_filme = %s AND id_pais = %s", (filme_id, pais_id))
         if cur.fetchone():
-            cur.execute("""
-                SELECT p.quantidade_dispositivos, p.qualidade_maxima
-                FROM assinatura a JOIN plano p ON p.id = a.id_plano
-                WHERE a.id_cliente = %s AND a.data_inicio <= %s
-                  AND (a.data_termino IS NULL OR %s < a.data_termino)
-                ORDER BY a.data_inicio DESC, a.id DESC
-                LIMIT 1
-            """, (cliente_id, agora, agora))
-            plano = cur.fetchone()
+            plano = _plano_vigente(cur, cliente_id, agora)
             if plano:
                 return plano
             raise HTTPException(403, "Uma assinatura vigente é necessária para assistir.", headers=PRIVADO)
@@ -173,7 +181,7 @@ def _transferir_marcador_sem_slot(cur, cliente_id, filme_id, reproducao_id, slot
         """, (sucessor, cliente_id, filme_id, reproducao_id))
 
 
-def _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots):
+def _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots, agora):
     cur.execute("""
         SELECT p.id_reproducao, r.encerrada_em
         FROM progresso_reproducao p JOIN reproducao r ON r.id = p.id_reproducao
@@ -192,9 +200,10 @@ def _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots):
             return
     posicao = 0 if dados.evento == "concluir" else dados.posicao_ms
     cur.execute("""
-        UPDATE progresso_reproducao SET id_reproducao = %s, posicao_ms = %s
+        UPDATE progresso_reproducao
+        SET id_reproducao = %s, atualizado_em = IF(posicao_ms <> %s, %s, atualizado_em), posicao_ms = %s
         WHERE id_cliente = %s AND id_filme = %s
-    """, (reproducao_id, posicao, cliente_id, filme_id))
+    """, (reproducao_id, posicao, agora, posicao, cliente_id, filme_id))
 
 
 def _intervalo_bytes(cabecalho, tamanho):
@@ -224,6 +233,27 @@ def _ler_midia(caminho, inicio, restante):
                 break
             restante -= len(bloco)
             yield bloco
+
+
+@router.get("/continuar-assistindo")
+def continuar_assistindo(response: Response, usuario=Depends(usuario_atual)):
+    response.headers.update(PRIVADO)
+    filme_id = _filme_demo_id()
+    if not filme_id or _arquivo_demo("SD") is None:
+        return []
+    cliente_id = usuario["id"]
+    with cursor() as cur:
+        if not _plano_vigente(cur, cliente_id, _agora_utc(cur)):
+            return []
+        cur.execute("""
+            SELECT f.id, f.titulo, f.ano_lancamento, f.duracao, p.posicao_ms
+            FROM progresso_reproducao p
+            JOIN filme f ON f.id = p.id_filme
+            JOIN filme_pais fp ON fp.id_filme = f.id AND fp.id_pais = %s
+            WHERE p.id_cliente = %s AND p.id_filme = %s AND p.posicao_ms > 0 AND p.posicao_ms < %s
+            ORDER BY p.atualizado_em DESC, f.id DESC
+        """, (usuario["id_pais"], cliente_id, filme_id, DURACAO_DEMO_MS))
+        return cur.fetchall()
 
 
 @router.post("/filmes/{filme_id}/reproducoes")
@@ -401,7 +431,7 @@ def atualizar_progresso(
             WHERE id = %s
         """, (dados.sequencia, posicao, agora, agora if encerra else None, reproducao_id))
         if autorizada:
-            _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots)
+            _atualizar_marcador(cur, cliente_id, filme_id, reproducao_id, dados, slots, agora)
         elif reproducao_id not in slots:
             _transferir_marcador_sem_slot(cur, cliente_id, filme_id, reproducao_id, slots)
     if encerra:

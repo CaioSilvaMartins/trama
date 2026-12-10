@@ -150,6 +150,10 @@ O player começa em SD. Na carga padrão, Básico oferece SD, Padrão oferece at
 
 O player salva periodicamente, ao pausar e após saltar para outra posição. A reprodução mais recente mantém o marcador enquanto tem um slot válido. Se a dona encerra sem slot, o ponto salvo passa para a sessão elegível mais recente do mesmo filme, quando houver. Se a dona salvou o ponto ao encerrar, outra sessão precisa enviar progresso autorizado antes de substituí-lo. A conclusão volta o marcador para o começo. O encerramento ao fechar a página depende de o último evento chegar à API. A integração com as consultas acadêmicas de consumo permanece pendente.
 
+No início do catálogo autenticado, **Continuar assistindo** aparece quando há pelo menos um título reproduzível com ponto salvo entre o início e o fim. O cartão abre o player no ponto retornado pela API de reprodução. Ao voltar ao catálogo, a faixa aguarda a gravação pendente de encerramento ou conclusão. Quando o último título é concluído, a faixa desaparece.
+
+`GET /api/continuar-assistindo` usa o token bearer e retorna os cartões da própria conta em ordem de atualização do ponto salvo. A consulta exige assinatura vigente, disponibilidade no país da conta e o arquivo SD para iniciar o vídeo. A migração 004 registra o horário em que o marcador muda. Para posições legadas, usa a última interação registrada na sessão associada como aproximação. Reabrir o vídeo, transferir a sessão que possui o marcador ou enviar repetidamente a mesma posição preserva esse horário.
+
 <details>
 <summary>Como renderizar o clipe em 4K</summary>
 
